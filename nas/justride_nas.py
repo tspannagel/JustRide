@@ -150,7 +150,7 @@ class Device:
             try:
                 host = socket.getaddrinfo(host, None, socket.AF_INET)[0][4][0]
             except OSError as e:
-                raise DeviceError(f'{self.addr}: {e}') from e
+                raise DeviceError(f'{method} {p}: {self.addr}: {e}') from e
         url = f'http://{host}{":" + port if port else ""}{urllib.parse.quote(p)}' + (f'?{q}' if q else '')
         req = urllib.request.Request(url, data=body, method=method,
                                      headers={'Host': self.addr, 'X-JustRide': '1'})
@@ -161,7 +161,9 @@ class Device:
             with e:
                 return e.code, e.read()
         except (OSError, ValueError) as e:  # URLError, timeouts, refused, reset
-            raise DeviceError(str(e)) from e
+            # Which request: a device that drops off in the middle of a round (or restarts on
+            # one request) shows up here and in the log as that request
+            raise DeviceError(f'{method} {p}: {e}') from e
 
 
 class Store:
@@ -298,6 +300,8 @@ class Sync:
 
     def offline(self, why):
         st = self.store.state
+        if st['online'] or st.get('last_error') != why:  # once per change, not every round while it's off
+            print(f'head unit not reachable: {why}', flush=True)
         st['online'] = False
         st['last_error'] = why
 
@@ -330,6 +334,8 @@ class Sync:
                     raise DeviceError(f'/api/info: {status}')
                 with self.lock:
                     self.store.write('info.json', body)
+                    if not st['online']:
+                        print('head unit answers, syncing', flush=True)
                     st['online'] = True
                 self._push()
                 self._pull()
