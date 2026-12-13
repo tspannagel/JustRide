@@ -4,17 +4,19 @@
 // time so they follow the rider's current form. Files the rider edited are left alone.
 // The plan follows real life: missed sessions, away days and breaks rearrange it (replan()).
 import { $, api, esc, fmt, icon, toast, todayKey, addDays, dated, dayKey, empty } from './core.js';
-import { generate, toZwo, load, profileSvg, GEN_TYPES, fileName } from './workouts.js';
+import { generate, toZwo, load, profileSvg, GEN_TYPES, fileName, formats } from './workouts.js';
 
 const GOALS = {
-  ftp: { label: 'Raise my FTP', about: 'Sweet spot, threshold and VO2max with endurance between; ramp tests at the start and end.',
-    hard: ['sweetspot', 'vo2', 'threshold'] },
-  base: { label: 'Build endurance', about: 'Mostly long, easy riding with tempo and sweet spot once or twice a week.',
-    hard: ['tempo', 'sweetspot'] },
-  maintain: { label: 'Stay in shape', about: 'Two quality sessions a week, the rest easy.', hard: ['sweetspot', 'vo2'] },
+  ftp: { label: 'Raise my FTP', about: 'Sweet spot, threshold and VO2max, now and then sprints, with endurance between; ramp tests at the start and end.',
+    hard: ['sweetspot', 'vo2', 'threshold', 'sweetspot', 'vo2', 'anaerobic'] },
+  base: { label: 'Build endurance', about: 'Mostly long, easy riding with tempo, sweet spot or a steady average once or twice a week.',
+    hard: ['tempo', 'sweetspot', 'holdavg'] },
+  maintain: { label: 'Stay in shape', about: 'Two quality sessions a week (sweet spot, threshold, VO2max or sprints), the rest easy.',
+    hard: ['sweetspot', 'vo2', 'threshold', 'anaerobic'] },
 };
 const DAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const SYNC_DAYS = 7;
+const MAX_MIN = 240;   // longest session a plan can have (the setup's limit is up to this)
 const EASY = new Set(['endurance', 'recovery']);
 
 // 0 = Monday
@@ -22,7 +24,22 @@ const dow = (key) => (new Date(key + 'T00:00:00Z').getUTCDay() + 6) % 7;
 // Monday of the week containing key
 const monday = (key) => addDays(key, -dow(key));
 
-// Sessions for a plan setup: {goal, start, weeks, days: [0..6], longDay, hours}.
+// A week's minutes over its days by weight; a day over the longest-session limit (cap) gets
+// the cap and hands the rest to the others. Map(day -> minutes, not rounded)
+function spread(days, weight, total, cap) {
+  const out = new Map();
+  let free = [...days], left = total;
+  while (free.length) {
+    const ws = free.reduce((a, d) => a + weight(d), 0);
+    const over = free.filter((d) => (left * weight(d)) / ws > cap);
+    if (!over.length) { for (const d of free) out.set(d, (left * weight(d)) / ws); break; }
+    for (const d of over) { out.set(d, cap); left -= cap; }
+    free = free.filter((d) => !over.includes(d));
+  }
+  return out;
+}
+
+// Sessions for a plan setup: {goal, start, weeks, days: [0..6], longDay, hours, maxMin}.
 // firstTest: the rider's FTP is still a guess, so the first hard day is a ramp test.
 export function buildPlan(setup, firstTest = false) {
   const { goal, weeks, hours } = setup;
@@ -40,7 +57,7 @@ export function buildPlan(setup, firstTest = false) {
   for (const d of others) if (hardDays.length < nHard && !hardDays.includes(d)) hardDays.push(d);
 
   const weight = (d) => (d === longDay ? 1.7 : hardDays.includes(d) ? 1.0 : 0.85);
-  const wsum = days.reduce((a, d) => a + weight(d), 0);
+  const maxMin = Math.min(MAX_MIN, Math.max(30, setup.maxMin || MAX_MIN));
   const sessions = [];
   const start = monday(setup.start);
   for (let w = 0; w < weeks; w++) {
@@ -49,12 +66,12 @@ export function buildPlan(setup, firstTest = false) {
     const phase = w % 4;                                   // 0,1,2 build, 3 recovery
     const vol = recovery ? 0.65 : last ? 0.75 : [0.9, 1.0, 1.1][phase];
     const diff = recovery ? 2 : last ? 3 : Math.min(5, 2 + phase + Math.floor(w / 4));
+    const share = spread(days, weight, hours * 60 * vol, maxMin);
     let hardIdx = w, tested = !((goal === 'ftp' || firstTest) && w === 0) && !(goal === 'ftp' && last);
     for (const d of days) {
       const date = addDays(start, w * 7 + d);
       if (date < setup.start) continue;
-      let minutes = Math.round(((hours * 60 * weight(d)) / wsum) * vol / 5) * 5;
-      minutes = Math.min(240, Math.max(30, minutes));
+      let minutes = Math.min(maxMin, Math.max(30, Math.round(share.get(d) / 5) * 5));
       let type = 'endurance';
       if (hardDays.includes(d)) type = recovery ? (hardDays[0] === d ? 'sweetspot' : 'recovery') : g.hard[hardIdx++ % g.hard.length];
       if (!tested && hardDays.includes(d)) { type = 'ramptest'; minutes = 30; tested = true; }  // first hard day of the first/last week
@@ -62,7 +79,7 @@ export function buildPlan(setup, firstTest = false) {
       sessions.push({ date, type, minutes, difficulty: type === 'endurance' && d === longDay ? Math.min(diff, 3) : diff, week: w });
     }
   }
-  return { version: 2, ...setup, longDay, start: setup.start, created: new Date().toISOString(), sessions, synced: {} };
+  return { version: 2, ...setup, longDay, maxMin, start: setup.start, created: new Date().toISOString(), sessions, synced: {} };
 }
 
 // ---- Loading --------------------------------------------------------------------------------
@@ -93,7 +110,7 @@ export function cleanPlan(p) {
   return { ...p, sessions, avail, synced, weeks: clampInt(p.weeks, 1, 52, 1),
     start: DAY_KEY.test(p.start) ? p.start : sessions[0]?.date || todayKey(),
     goal: Object.hasOwn(GOALS, p.goal) ? p.goal : 'maintain',
-    hours: Math.min(14, Math.max(2, Number(p.hours) || 5)),
+    hours: Math.min(14, Math.max(2, Number(p.hours) || 5)), maxMin: clampInt(p.maxMin, 30, MAX_MIN, MAX_MIN),
     longDay: clampInt(p.longDay, 0, 6, 6), days: Array.isArray(p.days) ? p.days.map((d) => clampInt(d, 0, 6, 0)) : [] };
 }
 
@@ -247,6 +264,17 @@ export function nextSession(plan, rides, today) {
   return upcoming(replan(plan, rideDays(rides), today), today)[0] || null;
 }
 
+// ---- Workouts for sessions ----------------------------------------------------------------
+// Sessions of one type take its formats in turn (sweet spot: long blocks, over-unders, pyramid,
+// ...). Counted over the plan as made, so a moved session keeps its workout.
+const variantOf = (plan, s) => plan.sessions.filter((x) => x.type === s.type && x.date < (s.base || s.date)).length;
+export const sessionWorkout = (plan, s, ctx, adapt) => generate(s.type, s.minutes, s.difficulty, ctx, adapt, variantOf(plan, s));
+// "Sweet spot · Over-unders" (just the type when it has one format)
+export function sessionLabel(plan, s) {
+  const f = formats(s.type);
+  return GEN_TYPES[s.type].label + (f.length > 1 ? ` · ${f[variantOf(plan, s) % f.length]}` : '');
+}
+
 // ---- Sync to the device -----------------------------------------------------------------
 
 const planFile = (s, rider) => fileName(`Plan ${s.date} ${rider ? `${rider} - ` : ''}${GEN_TYPES[s.type].label}`);
@@ -296,7 +324,7 @@ export async function syncPlan(user, plan, ctx, riderLabel) {
     for (const [name, s] of want) {
       const cur = onDevice.has(name) ? await api.workout(name) : null;
       if (cur != null && owner(cur, synced[name]) !== 'ours') { res.kept++; continue; }   // edited, or not ours
-      const w = generate(s.type, s.minutes, s.difficulty, ctx, true);
+      const w = sessionWorkout(plan, s, ctx, true);
       w.name = name.replace(/\.zwo$/, '');
       const xml = mark(toZwo(w));
       synced[name] = hash(xml);
@@ -333,7 +361,7 @@ export async function showPlan(user, rides, riderLabel) {
 }
 
 function defaults() {
-  return { goal: 'ftp', start: todayKey(), weeks: 8, days: [1, 3, 5, 6], longDay: 6, hours: 5 };
+  return { goal: 'ftp', start: todayKey(), weeks: 8, days: [1, 3, 5, 6], longDay: 6, hours: 5, maxMin: 180 };
 }
 
 function render() {
@@ -354,9 +382,12 @@ function renderSetup() {
     data-day="${i}" title="Tap: ride this day. Tap again on a riding day: make it the long ride.">${d}</button>`).join('');
   $('#plan-weeks').value = s.weeks;
   $('#plan-hours').value = s.hours;
+  $('#plan-max').value = s.maxMin;
+  $('#plan-max-v').textContent = s.maxMin >= MAX_MIN ? '4 h (no limit)' : fmtMin(s.maxMin);
   $('#plan-start').value = s.start;
   $('#plan-weeks-v').textContent = `${s.weeks} weeks`;
-  $('#plan-hours-v').textContent = `${s.hours} h / week`;
+  const fit = (s.days.length * s.maxMin) / 60;   // the most the riding days can hold
+  $('#plan-hours-v').textContent = `${s.hours} h / week${s.days.length && fit < s.hours ? ` (only ${fit} h fit your days)` : ''}`;
   $('#plan-cancel').hidden = !ui.plan;
   const preview = s.days.length ? buildPlan(s, !ui.ctxFn().ftpKnown) : null;
   $('#plan-preview').innerHTML = preview ? calendar(preview, preview.sessions.map((x) => ({ ...x, base: x.date, state: 'planned' })), true) : empty('Pick at least one day', 'Choose the days you can ride.', 'calendar');
@@ -367,10 +398,13 @@ function onSetupInput(e) {
   if (!s) return;
   if (e.target.id === 'plan-weeks') s.weeks = Number(e.target.value);
   else if (e.target.id === 'plan-hours') s.hours = Number(e.target.value);
+  else if (e.target.id === 'plan-max') s.maxMin = Number(e.target.value);
   else if (e.target.id === 'plan-start' && e.target.value) s.start = e.target.value;
   else return;
   renderSetup();
 }
+
+const fmtMin = (m) => (m % 60 ? `${Math.floor(m / 60)} h ${m % 60} min` : `${m / 60} h`);
 
 // Actual rides by day, for ticks and the weekly bars
 const actualByDay = () => rideDays(ui.rides);
@@ -386,7 +420,7 @@ function calendar(plan, entries, preview = false) {
     if (e.state === 'planned' || e.state === 'done') at.set(e.date, e);
     if (e.date !== e.base || e.state === 'missed' || e.state === 'dropped') left.set(e.base, [...(left.get(e.base) || []), e]);
   }
-  const tss = (e) => load(generate(e.type, e.minutes, e.difficulty, ctx, false), ctx.ftp || 200).tss;
+  const tss = (e) => load(sessionWorkout(plan, e, ctx, false), ctx.ftp || 200).tss;
   const start = monday(plan.start);
   let html = `<div class="cal"><div class="cal-head"><span></span>${DAYS.map((d) => `<span>${d}</span>`).join('')}<span>Load</span></div>`;
   for (let w = 0; w < plan.weeks; w++) {
@@ -403,7 +437,7 @@ function calendar(plan, entries, preview = false) {
       const ride = a ? `<span class="cal-extra">${icon('check')} ${fmt.num(a.tss)} TSS</span>` : '';
       for (const g of gone) if (g.state === 'missed') planned += tss(g);
       if (s) {
-        const wk = generate(s.type, s.minutes, s.difficulty, ctx, false);
+        const wk = sessionWorkout(plan, s, ctx, false);
         const L = load(wk, ctx.ftp || 200);
         planned += L.tss;
         const state = preview ? '' : s.state === 'done' ? 'done' : date < today ? 'missed' : '';
@@ -411,7 +445,7 @@ function calendar(plan, entries, preview = false) {
           ...gone.filter((g) => g.state === 'dropped').map((g) => `instead of ${GEN_TYPES[g.type].label}`)].filter(Boolean);
         return `<div class="${cls} has ${state}"${attrs} style="--zc:var(--z${GEN_TYPES[s.type].zone + 1})" title="${esc(wk.name)}">
           <span class="cal-date">${Number(date.slice(8))}${state === 'done' ? icon('check') : ''}${tag}</span>
-          <b>${esc(GEN_TYPES[s.type].label)}</b><span class="cal-meta">${s.minutes} min · ${fmt.num(L.tss)}</span>
+          <b>${esc(GEN_TYPES[s.type].label)}</b>${wk.format ? `<span class="cal-meta">${esc(wk.format)}</span>` : ''}<span class="cal-meta">${s.minutes} min · ${fmt.num(L.tss)}</span>
           ${notes.length ? `<span class="cal-meta">${esc(notes.join(' · '))}</span>` : ''}
           ${profileSvg(wk, { height: 28, width: 140, compact: true })}</div>`;
       }
@@ -448,7 +482,7 @@ function renderPlan() {
   const why = !next ? '' : [next.date !== next.base ? `Moved from ${fmt.date(new Date(next.base))}` : '',
     next.eased ? `a step easier after ${next.eased} days off` : ''].filter(Boolean).join(', ');
   $('#plan-next').innerHTML = next ? `<span class="eyebrow">${next.date === today ? 'Today' : fmt.date(new Date(next.date))}</span>
-    <b>${esc(GEN_TYPES[next.type].label)} · ${next.minutes} min</b>${why ? `<span class="muted small">${esc(why)}</span>` : ''}<span class="muted small">On the device under Workouts as "${esc(planFile(next, ui.riderLabel).replace(/\.zwo$/, ''))}"</span>`
+    <b>${esc(sessionLabel(p, next))} · ${next.minutes} min</b>${why ? `<span class="muted small">${esc(why)}</span>` : ''}<span class="muted small">On the device under Workouts as "${esc(planFile(next, ui.riderLabel).replace(/\.zwo$/, ''))}"</span>`
     : '<b>No sessions left</b>';
   $('#plan-sync-info').textContent = p.lastSync ? `Last sent to the device ${fmt.rel(new Date(p.lastSync))} ${new Date(p.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'Not sent to the device yet';
   $('#plan-cal').innerHTML = calendar(p, entries);
@@ -503,7 +537,7 @@ async function onClick(e) {
     case 'plan-edit': {
       const p = ui.plan;
       ui.setup = { goal: p.goal, start: todayKey(), weeks: Math.max(1, p.weeks - Math.max(0, Math.floor((new Date(todayKey()) - new Date(monday(p.start))) / (7 * 86400e3)))),
-        days: [...p.days], longDay: p.longDay, hours: p.hours };
+        days: [...p.days], longDay: p.longDay, hours: p.hours, maxMin: p.maxMin };
       return render();
     }
     case 'plan-cancel': ui.setup = null; return render();

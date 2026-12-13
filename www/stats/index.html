@@ -143,6 +143,7 @@
       <div class="sheet-head"><h2>Generate a workout</h2><button class="icon-btn" id="wo-gen-close" aria-label="Close" data-icon="x"></button></div>
       <div id="gen-types" class="gen-types"></div>
       <div class="sliders">
+        <label class="field wide" id="gen-format-f"><span>Format</span><div><select id="gen-format"></select></div></label>
         <label class="field wide"><span>Length <b id="gen-min-v"></b></span><input type="range" id="gen-min" min="30" max="150" step="5"></label>
         <label class="field wide"><span>Difficulty <b id="gen-diff-v"></b></span><input type="range" id="gen-diff" min="1" max="5" step="1"></label>
       </div>
@@ -176,6 +177,7 @@
           <div class="sliders">
             <label class="field wide"><span>Length <b id="plan-weeks-v"></b></span><input type="range" id="plan-weeks" min="2" max="16" step="1"></label>
             <label class="field wide"><span>Time per week <b id="plan-hours-v"></b></span><input type="range" id="plan-hours" min="2" max="14" step="0.5"></label>
+            <label class="field wide"><span>Longest session <b id="plan-max-v"></b></span><input type="range" id="plan-max" min="45" max="240" step="15"></label>
             <label class="field"><span>Start</span><div><input type="date" id="plan-start"></div></label>
           </div>
         </div>
