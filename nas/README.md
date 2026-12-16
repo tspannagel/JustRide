@@ -25,7 +25,7 @@ If a plan was changed on both sides, the NAS copy wins and the head unit's copy 
    is built; `docker compose up -d --build` uses the newest version in the Dockerfile, pass
    another with `--build-arg JR_VERSION=<version>`). Use the same version as on the head unit.
    `nas_build_image.sh` builds it on a computer for the newest git tag and pushes it to a
-   registry on the NAS. To serve your own copy instead, put it in `./www/stats/` (the
+   registry on the NAS, as `latest` and as the version (e.g. `1.0.0-beta.4`, to go back to). To serve your own copy instead, put it in `./www/stats/` (the
    `./www` mount wins when it has an `index.html` or `index.html.gz`).
 
 4. **Set the address** in `compose.yaml` (`JR_DEVICE`). If you open the NAS by a name
