@@ -1221,15 +1221,25 @@ void web_scan_print(void)
         return;
     }
     esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_start();
+    esp_err_t err = esp_wifi_start();
     wifi_ap_record_t recs[20];
     uint16_t n = sizeof(recs) / sizeof(recs[0]);
-    if (esp_wifi_scan_start(NULL, true) == ESP_OK && esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
+    if (err == ESP_OK) {
+        err = esp_wifi_scan_start(NULL, true);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_scan_get_ap_records(&n, recs);
+    }
+    if (err != ESP_OK) {
+        printf("scan failed: %s\n", esp_err_to_name(err));
+    } else {
+        // Strongest first (the driver sorts); the BSSID tells router and repeater apart
         for (uint16_t i = 0; i < n; i++) {
             unsigned a = recs[i].authmode;
-            printf("%-32.32s %4d dBm  ch %2u  %s\n", (const char *)recs[i].ssid, recs[i].rssi, recs[i].primary,
-                   a < sizeof(auth) / sizeof(auth[0]) ? auth[a] : "?");
+            printf("%-32.32s %4d dBm  ch %2u  " MACSTR "  %s\n", (const char *)recs[i].ssid, recs[i].rssi,
+                   recs[i].primary, MAC2STR(recs[i].bssid), a < sizeof(auth) / sizeof(auth[0]) ? auth[a] : "?");
         }
+        printf("%u networks\n", n);
     }
     esp_wifi_stop();
     xSemaphoreGive(s_lock);
