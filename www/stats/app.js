@@ -4,7 +4,7 @@
 import { $, $$, api, esc, fmt, icon, toast, tile, empty, chart, parseCsv, pmc, formState, dated, dayKey, todayKey,
   SUMMARY_T, BESTS_T, RIDE_T, ZONES, zoneOf, zoneColor, HR_ZONES, hrZoneOf } from './core.js';
 import { initWorkouts, showWorkouts, GEN_TYPES } from './workouts.js';
-import { initPlan, showPlan, autoSync, nextSession, readPlan } from './plan.js';
+import { initPlan, showPlan, autoSync, nextSession, readPlan, sessionLabel } from './plan.js';
 import { initRiders, showRiders } from './riders.js';
 import { initRoutes, showRoutes } from './routes.js';
 
@@ -113,7 +113,7 @@ async function today() {
       <span class="muted small">On the device: Workouts → FTP ramp test. Workouts and plans scale with your FTP; until then it's a guess (${S.user.ftp_w} W).</span>
       <a class="btn ghost" href="#riders">Enter a known FTP instead</a>`
     : next ? `<span class="eyebrow">${icon('calendar')} Next in your plan</span>
-      <b>${esc(GEN_TYPES[next.type].label)} · ${next.minutes} min</b>
+      <b>${esc(sessionLabel(plan, next))} · ${next.minutes} min</b>
       <span class="muted small">${fmt.date(new Date(next.date + 'T12:00:00'))}${next.date !== next.base ? ' (moved)' : ''}${next.eased ? ' · a step easier after the break' : ''} · on the device under Workouts</span>
       <a class="btn ghost" href="#plan">Open plan</a>`
     : `<span class="eyebrow">${icon('sparkles')} No plan yet</span><b>Train with a plan</b>

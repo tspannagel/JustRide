@@ -255,59 +255,213 @@ export function adaptation(ctx) {
   return { factor, vo2, an, notes };
 }
 
-// minutes: total length; difficulty 1–5; adapt: use ctx
-export function generate(type, minutes, difficulty, ctx, adapt = true) {
+// ---- Formats ------------------------------------------------------------------------
+// The same training aim in different shapes, so a plan doesn't ride the same session every week.
+// A plan rotates through a type's formats (plan.js: sessionWorkout), the generator lets you pick.
+// build(m, x) adds the main set through the builder m (see mainSet) and returns the name;
+// x = {d: difficulty 1–5, k: intensity shift for d, a: adaptation}. Only elements the device
+// parses: SteadyState, Ramp, IntervalsT, FreeRide.
+const mins = (s) => (s >= 60 ? `${Math.round(s / 60)}min` : `${s}s`);
+const pick = (arr, d) => arr[d - 1];
+// Most hard work in one session (seconds); a long day fills the rest with easy riding
+const TEMPO_MAX = 7200, SS_MAX = 5400, TH_MAX = 3600, VO2_MAX = 1800;
+const FORMATS = {
+  endurance: [
+    { label: 'Steady', about: 'One long, even block.', build: (m, { d, k }) => {
+      if (d >= 4) {  // with tempo bursts
+        const burst = 300, reps = Math.max(1, Math.floor(m.left / 1200));
+        const easy = Math.floor((m.left - reps * burst) / (reps + 1));
+        for (let r = 0; r < reps; r++) { m.steady(easy, 0.66 + k); m.steady(burst, 0.82); }
+      }
+      m.fill(0.65 + k); return 'Endurance';
+    } },
+    { label: 'Cadence drills', about: 'A minute of fast pedalling (110 rpm) every 10 minutes.', build: (m, { k }) => {
+      m.iv(Math.max(1, Math.floor(m.left / 600)), 540, 60, 0.65 + k, 0.68 + k, { cadRest: 110 });
+      m.fill(0.65 + k); return 'Endurance cadence drills';
+    } },
+    { label: 'Surges', about: '20 seconds hard every 10 minutes: wakes the legs up without tiring them.', build: (m, { d, k }) => {
+      m.iv(Math.max(1, Math.floor(m.left / 600)), 580, 20, 0.65 + k, pick([1.1, 1.2, 1.3, 1.4, 1.5], d), { cadRest: 100 });
+      m.fill(0.65 + k); return 'Endurance with surges';
+    } },
+    { label: 'Free ride', about: 'Free riding in the middle: ride as you like, shift with your controller, attack when you feel like it.', build: (m, { d, k }) => {
+      const free = pick([300, 420, 600, 720, 900], d), two = m.left >= 5400;
+      const easy = Math.floor((m.left - free * (two ? 2 : 1)) / (two ? 3 : 2));
+      m.steady(easy, 0.65 + k); m.free(free);
+      if (two) { m.steady(easy, 0.65 + k); m.free(free); }
+      m.fill(0.65 + k); return 'Endurance with free ride';
+    } },
+    { label: 'Tempo finish', about: 'Easy most of the way, then tempo to the end.', build: (m, { d, k }) => {
+      const fin = Math.min(Math.floor(m.left / 3 / 60) * 60, pick([600, 720, 900, 1200, 1500], d));
+      m.steady(m.left - fin, 0.65 + k); m.steady(fin, 0.8 + k); return `Endurance, ${mins(fin)} tempo finish`;
+    } },
+  ],
+  tempo: [
+    { label: 'Long blocks', about: 'Long tempo blocks with 5 min easy between.', build: (m, { d, k }) =>
+      `Tempo ${m.sets(pick([600, 900, 900, 1200, 1200], d), 300, 0.8 + k, 0.6, undefined, TEMPO_MAX)}` },
+    { label: 'Surges', about: 'Tempo with a 20-second surge every 3 minutes.', build: (m, { d, k }) => {
+      const reps = pick([4, 5, 5, 6, 6], d);
+      const n = m.repeat(reps * 180, 300, () => m.iv(reps, 160, 20, 0.8 + k, 1.2), Math.floor(TEMPO_MAX / (reps * 180)));
+      return `Tempo with surges ${n}x${mins(reps * 180)}`;
+    } },
+    { label: 'Torque and spin', about: 'Tempo alternating between a big gear (65 rpm) and fast legs (100 rpm).', build: (m, { k }) => {
+      const n = m.repeat(1200, 300, () => { m.steady(300, 0.8 + k, 65); m.steady(300, 0.8 + k, 100); m.steady(300, 0.8 + k, 65); m.steady(300, 0.8 + k, 100); },
+        TEMPO_MAX / 1200);
+      return `Tempo torque and spin ${n}x20min`;
+    } },
+  ],
+  sweetspot: [
+    { label: 'Long blocks', about: 'Long steady blocks with 5 min easy between.', build: (m, { d, k }) => {
+      const on = pick([480, 600, 720, 900, 1200], d);
+      return `Sweet spot ${m.sets(on, 300, 0.9 + k / 2, 0.55, undefined, SS_MAX)}`;
+    } },
+    { label: 'Over-unders', about: 'A minute just over FTP every 3 minutes: you learn to recover while still working.', build: (m, { d, k }) => {
+      const reps = pick([3, 3, 4, 4, 5], d);
+      const n = m.repeat(reps * 180, 300, () => m.iv(reps, 120, 60, 0.88 + k / 2, 1.04 + k / 2), Math.floor(SS_MAX / (reps * 180)));
+      return `Over-unders ${n}x${mins(reps * 180)}`;
+    } },
+    { label: 'Pyramid', about: 'Efforts that get longer, then shorter again, 3 min easy between.', build: (m, { d, k }) => {
+      const base = pick([480, 540, 600, 720, 840], d);
+      m.pyramid([0.6, 0.8, 1, 0.8, 0.6].map((f) => f * base), 180, 0.9 + k / 2); return 'Sweet spot pyramid';
+    } },
+    { label: 'Builders', about: 'Each block steps up: tempo, sweet spot, then just under FTP.', build: (m, { d, k }) => {
+      const st = pick([240, 270, 300, 330, 360], d), blk = st * 2 + Math.round(st * 0.6 / 30) * 30;
+      const n = m.repeat(blk, 300, () => { m.steady(st, 0.85 + k / 2); m.steady(st, 0.92 + k / 2); m.steady(blk - 2 * st, 0.97 + k / 2); },
+        Math.floor(SS_MAX / blk));
+      return `Sweet spot builders ${n}x${mins(blk)}`;
+    } },
+  ],
+  threshold: [
+    { label: 'Long efforts', about: 'Efforts at FTP, half as long easy between.', build: (m, { d, k }) => {
+      const on = pick([360, 480, 600, 720, 900], d);
+      return `Threshold ${m.sets(on, Math.round(on / 2), 0.98 + k / 2, 0.55, undefined, TH_MAX)}`;
+    } },
+    { label: 'Over-unders', about: 'Three minutes just under FTP, one just over, without a break.', build: (m, { d, k }) => {
+      const reps = pick([2, 3, 3, 4, 4], d);
+      const n = m.repeat(reps * 240, 300, () => m.iv(reps, 180, 60, 0.95 + k / 2, 1.06 + k / 2), Math.floor(TH_MAX / (reps * 240)));
+      return `Threshold over-unders ${n}x${mins(reps * 240)}`;
+    } },
+    { label: 'Ladders', about: 'Each effort climbs from below to above FTP.', build: (m, { d, k }) => {
+      const len = pick([480, 600, 720, 840, 960], d);
+      const n = m.repeat(len, 300, () => m.ramp(len, 0.9 + k / 2, 1.05 + k / 2), pick([2, 2, 3, 3, 3], d));
+      return `Threshold ladders ${n}x${mins(len)}`;
+    } },
+    { label: 'Cruise intervals', about: 'Shorter efforts at FTP with only 2 min easy between.', build: (m, { d, k }) => {
+      const on = pick([240, 300, 360, 360, 420], d);
+      return `Cruise intervals ${m.sets(on, 120, 0.98 + k / 2, 0.6, undefined, Math.min(TH_MAX, on * pick([5, 6, 6, 7, 8], d)))}`;
+    } },
+  ],
+  vo2: [
+    { label: 'Long efforts', about: 'Efforts of 2–5 minutes, as long easy between.', build: (m, { d, k, a }) => {
+      const on = pick([120, 180, 180, 240, 300], d);
+      return `VO2max ${m.sets(on, on, a.vo2 + k / 2, 0.5, 100, VO2_MAX)}`;
+    } },
+    { label: '30/30s', about: 'Sets of 30 seconds hard, 30 seconds easy.', build: (m, { d, k, a }) => {
+      const reps = pick([6, 8, 8, 10, 12], d);
+      const n = m.repeat(reps * 60, 300, () => m.iv(reps, 30, 30, a.vo2 + 0.15 + k / 2, 0.5, { cad: 100 }), pick([2, 3, 3, 4, 4], d));
+      return `VO2max 30/30s ${n}x${reps}`;
+    } },
+    { label: '40/20s', about: 'Sets of 40 seconds hard with only 20 seconds easy.', build: (m, { d, k, a }) => {
+      const reps = pick([6, 7, 8, 9, 10], d);
+      const n = m.repeat(reps * 60, 300, () => m.iv(reps, 40, 20, a.vo2 + 0.08 + k / 2, 0.5, { cad: 100 }), pick([2, 3, 3, 3, 4], d));
+      return `VO2max 40/20s ${n}x${reps}`;
+    } },
+    { label: 'Descending', about: '4, 3, 2 and 1 minute, each a bit harder than the one before.', build: (m, { d, k, a }) => {
+      const n = m.repeat(960, 300, () => {
+        [240, 180, 120, 60].forEach((on, i) => { m.steady(on, a.vo2 + 0.04 * i + k / 2, 100); if (i < 3) m.steady(120, 0.5); });
+      }, pick([1, 2, 2, 3, 3], d));
+      return `VO2max 4-3-2-1 x${n}`;
+    } },
+  ],
+  anaerobic: [
+    { label: '30 s sprints', about: '30 seconds all-out with long recovery.', build: (m, { d, k, a }) =>
+      `Sprints ${m.sets(30, pick([210, 180, 150, 120, 90], d), a.an + k, 0.5, 110, 30 * pick([10, 12, 15, 18, 20], d))}` },
+    { label: 'Short sprints', about: '15-second sprints in sets of five.', build: (m, { d, k, a }) => {
+      const n = m.repeat(5 * 180, 300, () => m.iv(5, 15, 165, a.an + 0.25 + k, 0.5, { cad: 110 }), pick([2, 2, 3, 3, 4], d));
+      return `Short sprints ${n}x5`;
+    } },
+    { label: 'Attacks', about: 'Tempo, then a minute hard and a sprint, like a race finale.', build: (m, { d, k, a }) => {
+      const n = m.repeat(560, 240, () => { m.steady(480, 0.78 + k); m.steady(60, 1.15 + k); m.steady(20, a.an + k, 110); }, pick([3, 4, 5, 6, 6], d));
+      return `Attacks x${n}`;
+    } },
+  ],
+};
+
+// Format labels for a type ([] when it has only one shape)
+export const formats = (type) => (FORMATS[type] || []).map((f) => f.label);
+
+// Builder for the main set: blocks go in order, m.left is the time still free.
+function mainSet(main, P) {
+  const blocks = [];
+  let used = 0;
+  const add = (b) => { blocks.push(b); used += blockDur(b); };
+  const m = {
+    blocks,
+    get left() { return main - used; },
+    steady: (dur, p, cad) => { if (dur > 0) add({ type: 'steady', dur: Math.round(dur), p: P(p), cad }); },
+    ramp: (dur, lo, hi) => add({ type: 'ramp', dur, lo: P(lo), hi: P(hi) }),
+    free: (dur) => add({ type: 'free', dur }),
+    iv: (reps, on, off, onP, offP, { cad, cadRest } = {}) => add({ type: 'intervals', reps, on, off, onP: P(onP), offP: P(offP), cad, cadRest }),
+    // The rest of the main set easy (60 % FTP unless given)
+    fill: (p = 0.6) => { if (m.left >= 20) m.steady(m.left, p); },
+    // Equal intervals filling the main set, at most `work` seconds hard, the rest easy; an
+    // effort that doesn't fit once gets shorter. Returns "4x10min"
+    sets: (on, off, onP, offP, cad, work = Infinity) => {
+      if (on + off > m.left) on = Math.max(Math.min(on, 60), Math.floor((m.left - off) / 60) * 60);
+      const reps = Math.max(1, Math.min(Math.floor(work / on), Math.floor(m.left / (on + off))));
+      m.iv(reps, on, off, onP, offP, { cad });
+      m.fill(); return `${reps}x${mins(on)}`;
+    },
+    // Sets of len seconds (each added by fn) with rest easy between, as many as fit (at most max)
+    repeat: (len, rest, fn, max = Infinity) => {
+      const n = Math.max(1, Math.min(max, Math.floor((m.left + rest) / (len + rest))));
+      for (let i = 0; i < n; i++) { fn(); if (i < n - 1) m.steady(rest, 0.55); }
+      m.fill(); return n;
+    },
+    // Efforts (seconds) with rest between, shrunk to fit; 30-second steps
+    pyramid: (efforts, rest, p) => {
+      const work = efforts.reduce((a, b) => a + b, 0), restAll = rest * (efforts.length - 1);
+      const f = Math.min(1, Math.max(0, (m.left - restAll) / work));
+      efforts.forEach((e, i) => { m.steady(Math.max(60, Math.round((e * f) / 30) * 30), p); if (i < efforts.length - 1) m.steady(rest, 0.55); });
+      m.fill();
+    },
+  };
+  return m;
+}
+
+// minutes: total length; difficulty 1–5; adapt: use ctx; variant: which format (any number,
+// taken modulo the type's formats)
+export function generate(type, minutes, difficulty, ctx, adapt = true, variant = 0) {
   const a = adapt ? adaptation(ctx) : { factor: 1, vo2: 1.12, an: 1.5, notes: [] };
   const d = Math.min(5, Math.max(1, difficulty));
   const k = (d - 3) * 0.02;            // intensity shift per difficulty step
   const P = (v) => Math.round(v * a.factor * 1000) / 1000;
   const total = minutes * 60;
-  const blocks = [];
-  let name;
   if (type === 'ramptest') return rampTest(ctx);
+  if (!GEN_TYPES[type]) throw new Error(`unknown type ${type}`);
   const wu = 300, cd = 300;  // 5 min warm-up and cool-down for every type
   const main = Math.max(300, total - wu - cd);
-  blocks.push({ type: 'warmup', dur: wu, lo: 0.45, hi: type === 'recovery' ? 0.5 : 0.72 });
-
-  const sets = (on, off, onP, offP, label, cad) => {
-    const reps = Math.max(1, Math.floor(main / (on + off)));
-    blocks.push({ type: 'intervals', reps, on, off, onP: P(onP), offP: P(offP), cad });
-    const used = reps * (on + off);
-    if (main - used >= 60) blocks.push({ type: 'steady', dur: main - used, p: P(0.6) });
-    name = `${label} ${reps}x${on >= 60 ? `${Math.round(on / 60)}min` : `${on}s`}`;
-  };
-
+  const m = mainSet(main, P);
+  const list = FORMATS[type], v = list ? ((Math.floor(variant) % list.length) + list.length) % list.length : 0;
+  let name;
   switch (type) {
     case 'recovery':
-      blocks.push({ type: 'steady', dur: main, p: P(0.5), cad: 90 }); name = `Recovery ${minutes}min`; break;
-    case 'endurance':
-      if (d >= 4) {  // endurance with tempo bursts
-        const burst = 300, reps = Math.max(1, Math.floor(main / 1200));
-        const easy = Math.floor((main - reps * burst) / (reps + 1));
-        for (let r = 0; r < reps; r++) {
-          blocks.push({ type: 'steady', dur: easy, p: P(0.66 + k) });
-          blocks.push({ type: 'steady', dur: burst, p: P(0.82) });
-        }
-        blocks.push({ type: 'steady', dur: main - reps * (easy + burst), p: P(0.66 + k) });
-      } else blocks.push({ type: 'steady', dur: main, p: P(0.65 + k) });
-      name = `Endurance ${minutes}min`; break;
-    case 'tempo': sets([600, 900, 900, 1200, 1200][d - 1], 300, 0.8 + k, 0.6, 'Tempo'); break;
-    case 'sweetspot': sets([480, 600, 720, 900, 1200][d - 1], 300, 0.9 + k / 2, 0.55, 'Sweet spot'); break;
-    case 'threshold': { const on = [360, 480, 600, 720, 900][d - 1]; sets(on, Math.round(on / 2), 0.98 + k / 2, 0.55, 'Threshold'); break; }
-    case 'vo2': { const on = [120, 180, 180, 240, 300][d - 1]; sets(on, on, a.vo2 + k / 2, 0.5, 'VO2max', 100); break; }
-    case 'anaerobic': sets(30, [210, 180, 150, 120, 90][d - 1], a.an + k, 0.5, 'Sprints', 110); break;
+      m.steady(main, 0.5, 90); name = `Recovery ${minutes}min`; break;
     case 'hrsteady':  // HR ranges as fractions of max HR: the device uses the rider's max HR on the day
-      blocks.push({ type: 'adaptive', dur: main, p: P(0.65 + k), avg: false, hrLo: HR_ZONES[1].lo, hrHi: HR_ZONES[1].hi });
+      m.blocks.push({ type: 'adaptive', dur: main, p: P(0.65 + k), avg: false, hrLo: HR_ZONES[1].lo, hrHi: HR_ZONES[1].hi });
       name = `HR zone 2 ${minutes}min`; break;
     case 'holdavg':
-      blocks.push({ type: 'adaptive', dur: main, p: P(0.75 + k), avg: true, hrLo: 0.72, hrHi: Math.round((0.85 + k) * 100) / 100, cadLo: 85, cadHi: 95 });
+      m.blocks.push({ type: 'adaptive', dur: main, p: P(0.75 + k), avg: true, hrLo: 0.72, hrHi: Math.round((0.85 + k) * 100) / 100, cadLo: 85, cadHi: 95 });
       name = `Steady average ${minutes}min`; break;
-    default: throw new Error(`unknown type ${type}`);
+    default:
+      name = list[v].build(m, { d, k, a });
+      if (type === 'endurance') name += ` ${minutes}min`;
   }
-  blocks.push({ type: 'cooldown', dur: cd, hi: type === 'recovery' ? 0.5 : 0.6, lo: 0.4 });
+  const blocks = [{ type: 'warmup', dur: wu, lo: 0.45, hi: type === 'recovery' ? 0.5 : 0.72 }, ...m.blocks,
+    { type: 'cooldown', dur: cd, hi: type === 'recovery' ? 0.5 : 0.6, lo: 0.4 }];
   const notes = a.notes.filter((n) => type === 'vo2' || !n.startsWith('VO2max'));
-  const about = GEN_TYPES[type].about + (notes.length ? ` Adapted: ${notes.join('; ')}.` : '');
-  return { name, description: about, blocks, generated: { type, minutes, difficulty: d } };
+  const about = GEN_TYPES[type].about + (list ? ` ${list[v].label}: ${list[v].about}` : '') +
+    (notes.length ? ` Adapted: ${notes.join('; ')}.` : '');
+  return { name, description: about, blocks, format: list ? list[v].label : null, generated: { type, minutes, difficulty: d, variant: v } };
 }
 
 // Same steps as the device (workout_ramp_test in workout.c), from body weight so a first test
@@ -625,7 +779,7 @@ function addToCalendar() {
 
 // ---- Generator dialog ---------------------------------------------------------------------
 
-const gen = { type: 'sweetspot', minutes: 60, difficulty: 3, adapt: true };
+const gen = { type: 'sweetspot', minutes: 60, difficulty: 3, adapt: true, variant: 0 };
 
 function openGenerator() {
   $('#gen-types').innerHTML = Object.entries(GEN_TYPES).map(([k, t]) => `<button class="gen-type${k === gen.type ? ' active' : ''}"
@@ -636,18 +790,31 @@ function openGenerator() {
   const ctx = state.ctx;
   $('#gen-adapt-note').textContent = ctx.ftp ? `Uses your FTP (${ctx.ftp} W), form and power bests from your rides.`
     : 'Ride a few times first: then targets follow your form and power bests.';
+  genFormats();
   previewGen();
   const dlg = $('#wo-gen');
-  dlg.onclick = (e) => { const t = e.target.closest('[data-type]'); if (t) { gen.type = t.dataset.type; $$('.gen-type', dlg).forEach((x) => x.classList.toggle('active', x === t)); previewGen(); } };
-  dlg.oninput = () => { gen.minutes = Number($('#gen-min').value); gen.difficulty = Number($('#gen-diff').value); gen.adapt = $('#gen-adapt').checked; previewGen(); };
+  dlg.onclick = (e) => {
+    const t = e.target.closest('[data-type]');
+    if (t) { gen.type = t.dataset.type; gen.variant = 0; $$('.gen-type', dlg).forEach((x) => x.classList.toggle('active', x === t)); genFormats(); previewGen(); }
+  };
+  dlg.oninput = () => {
+    gen.minutes = Number($('#gen-min').value); gen.difficulty = Number($('#gen-diff').value); gen.adapt = $('#gen-adapt').checked;
+    gen.variant = Number($('#gen-format').value) || 0; previewGen();
+  };
   dlg.showModal();
+}
+
+function genFormats() {
+  const f = formats(gen.type);
+  $('#gen-format-f').hidden = f.length < 2;
+  $('#gen-format').innerHTML = f.map((l, i) => `<option value="${i}"${i === gen.variant ? ' selected' : ''}>${esc(l)}</option>`).join('');
 }
 
 function previewGen() {
   $('#gen-min-v').textContent = `${gen.minutes} min`;
   $('#gen-diff-v').textContent = ['Easy', 'Moderate', 'Standard', 'Hard', 'Very hard'][gen.difficulty - 1];
   $('#gen-min').disabled = gen.type === 'ramptest';
-  const w = generate(gen.type, gen.minutes, gen.difficulty, state.ctx, gen.adapt);
+  const w = generate(gen.type, gen.minutes, gen.difficulty, state.ctx, gen.adapt, gen.variant);
   const L = load(w, state.ftp);
   drawProfile($('#gen-prof'), w, { height: 120 });
   $('#gen-sum').innerHTML = `<b>${esc(w.name)}</b>
@@ -656,7 +823,7 @@ function previewGen() {
 
 function applyGenerator() {
   if (!confirmDiscard()) return;
-  newWorkout(generate(gen.type, gen.minutes, gen.difficulty, state.ctx, gen.adapt), null);
+  newWorkout(generate(gen.type, gen.minutes, gen.difficulty, state.ctx, gen.adapt, gen.variant), null);
   state.dirty = true;
   $('#wo-gen').close();
   render();
