@@ -58,6 +58,8 @@ static settings_t s_web_cfg;             // copy for web_start(), task only
 static bool s_undated;                   // the last ride started before the clock was set
 static int64_t s_unset_off;              // time() - uptime while the clock is not set
 
+#define SCAN_BURST_MS 20000  // Bluetooth scan while Wi-Fi is on: 20 s ...
+#define SCAN_CYCLE_MS 80000  // ... of every 80 s
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static uint32_t utc_now(void) { return (uint32_t)time(NULL); }
 
@@ -232,7 +234,11 @@ static void task(void *arg)
         // No Bluetooth scanning while Wi-Fi looks for the home network (shared radio; at
         // -75 dBm the join kept failing with "no AP found"). Bounded: the access point
         // starts after 15 s, a ride stops Wi-Fi. Connected devices are not affected.
-        ble_mgr_scan_hold(web_joining() || diag_scan_held());
+        // While Wi-Fi is on, missing sensors are looked for in bursts (SCAN_BURST_MS of every
+        // SCAN_CYCLE_MS): at -78 dBm the continuous scan cost Wi-Fi 55 % packet loss and 8 s
+        // round trips (22 %, 3 s held; 2026-12-16). Riding, Wi-Fi is off: scanning never stops.
+        bool scan_pause = web_running() && now % SCAN_CYCLE_MS >= SCAN_BURST_MS;
+        ble_mgr_scan_hold(web_joining() || scan_pause || diag_scan_held());
         // A transfer running (NAS sync, web app, upload): let it finish, its progress on the
         // screen, no new requests meanwhile; the control loop keeps running
         uint32_t xdone = 0, xtotal = 0;
