@@ -9,6 +9,7 @@ import http.server
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -203,6 +204,26 @@ class NasTest(unittest.TestCase):
             self.assertIsNotNone(self.sync.store.read(p[1:]), p)
         self.sync.run_once()  # the lost one comes next round
         self.assertIsNotNone(self.sync.store.read(lost[0][1:]))
+
+    def test_cut_off_transfer_is_a_failed_file(self):
+        """The device closing mid-file (IncompleteRead) is a lost file, not a bug that ends the round."""
+        for head, body in ((b'Transfer-Encoding: chunked', b'1000\r\n' + b'x' * 100),
+                           (b'Content-Length: 4096', b'x' * 100)):
+            srv = socket.socket()
+            srv.bind(('127.0.0.1', 0))
+            srv.listen(1)
+
+            def answer():
+                c, _ = srv.accept()
+                c.recv(65536)
+                c.sendall(b'HTTP/1.1 200 OK\r\n' + head + b'\r\n\r\n' + body)
+                c.close()
+            threading.Thread(target=answer, daemon=True).start()
+            dev = nas.Device(f'127.0.0.1:{srv.getsockname()[1]}', timeout=3)
+            with self.assertRaises(nas.DeviceError) as e:
+                dev.request('GET', '/rides/u1/x.csv')
+            self.assertIn('IncompleteRead', str(e.exception))
+            srv.close()
 
     def test_two_failures_in_a_row_end_the_round(self):
         orig = self.sync.dev.request

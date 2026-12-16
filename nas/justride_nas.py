@@ -173,8 +173,11 @@ class Device:
         except urllib.error.HTTPError as e:
             with e:
                 return e.code, e.read()
-        except (OSError, ValueError) as e:  # URLError, timeouts, refused, reset
-            raise DeviceError(str(e)) from e
+        except (OSError, ValueError, http.client.HTTPException) as e:
+            # URLError, timeouts, refused, reset; IncompleteRead: the device cut the file off (weak
+            # Wi-Fi, or it switched Wi-Fi off for a ride). Not catching that one ended every round
+            # at the same file, so nothing after it synced
+            raise DeviceError(f'{type(e).__name__}: {e}' if isinstance(e, http.client.HTTPException) else str(e)) from e
 
     def upload(self, path, read, length, timeout=UPLOAD_S):
         """POST length bytes to the device while read(n) delivers them, so the browser's progress
