@@ -161,13 +161,21 @@ static int cmd_gt911(int argc, char **argv)
     return 0;
 }
 
+static volatile bool s_scan_held;
+bool diag_scan_held(void) { return s_scan_held; }
+
 static int cmd_ble(int argc, char **argv)
 {
     if (argc == 3 && strcmp(argv[1], "dump") == 0) {
         ble_mgr_dump(strcmp(argv[2], "on") == 0);
         return 0;
     }
-    printf("usage: ble dump on|off\n");
+    if (argc == 3 && strcmp(argv[1], "scan") == 0) {  // the control loop applies it
+        s_scan_held = strcmp(argv[2], "off") == 0;
+        printf("Bluetooth scan %s\n", s_scan_held ? "held" : "allowed");
+        return 0;
+    }
+    printf("usage: ble dump on|off, ble scan on|off\n");
     return 1;
 }
 
@@ -230,7 +238,7 @@ void diag_start(void)
         {.command = "mem", .help = "Free heap and PSRAM", .func = cmd_mem},
         {.command = "touch", .help = "Print raw touch points", .hint = "[seconds]", .func = cmd_touch},
         {.command = "gt911", .help = "Dump GT911 config header and status", .func = cmd_gt911},
-        {.command = "ble", .help = "Log every Bluetooth advertisement as hex", .hint = "dump on|off", .func = cmd_ble},
+        {.command = "ble", .help = "Log every Bluetooth advertisement as hex", .hint = "dump on|off | scan on|off", .func = cmd_ble},
         {.command = "wifi", .help = "Wi-Fi on/off, scan, allow uploads (5 min), clock state", .hint = "on|off|scan|allow|time", .func = cmd_wifi},
         {.command = "zap", .help = "Log Zwift Ride packets as hex", .hint = "dump on|off", .func = cmd_zap},
     };

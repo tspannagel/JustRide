@@ -1,4 +1,5 @@
 #include "app.h"
+#include "diag.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -231,7 +232,7 @@ static void task(void *arg)
         // No Bluetooth scanning while Wi-Fi looks for the home network (shared radio; at
         // -75 dBm the join kept failing with "no AP found"). Bounded: the access point
         // starts after 15 s, a ride stops Wi-Fi. Connected devices are not affected.
-        ble_mgr_scan_hold(web_joining());
+        ble_mgr_scan_hold(web_joining() || diag_scan_held());
         // A transfer running (NAS sync, web app, upload): let it finish, its progress on the
         // screen, no new requests meanwhile; the control loop keeps running
         uint32_t xdone = 0, xtotal = 0;
