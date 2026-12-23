@@ -49,6 +49,7 @@ static uint8_t s_last_state = RIDE_IDLE;
 // Wi-Fi is switched on by this task only, and switched without the lock: web_stop() waits for
 // running web requests, and those may be waiting for the lock (deadlock).
 static bool s_web_request;               // app_web_start() was called
+static bool s_web_off;                   // app_web_stop() was called
 static bool s_start_pending;             // a ride starts once Wi-Fi is off
 static uint32_t s_start_wait_ms;         // when the start began waiting for a transfer, 0: not yet
 static const workout_t *s_start_wo;      // NULL: free ride (or route)
@@ -132,7 +133,7 @@ static void handle(const evt_t *e)
 {
     switch (e->type) {
     case EVT_METRICS:
-        ride_on_metrics(&s_ride, &e->metrics, now_ms());
+        ride_on_metrics(&s_ride, &e->metrics, e->metrics.t_ms);  // when it arrived, not when it's handled
         break;
     case EVT_DEVICE:
         if (e->device.role == SRC_TRAINER) {
@@ -178,19 +179,19 @@ static void task(void *arg)
         // web app must reach the device meanwhile), or when asked; never while a ride is about to start
         bool off_bike = s_ride.state == RIDE_IDLE || (s_ride.state == RIDE_DONE && !s_status.saving);
         bool web_on = off_bike && !s_start_pending && (s_last_state != s_ride.state || s_web_request);
-        s_web_request = false;
+        bool web_off = s_web_off;
+        s_web_request = s_web_off = false;
         if (web_on) {
             s_web_cfg = s_settings;
         }
         s_last_state = s_ride.state;
         uint32_t now = now_ms();
+        ride_sample_t sample;
+        bool sampled = false;
         if (now - last_tick >= TICK_MS) {
             last_tick = now;
-            ride_sample_t sample;
             uint8_t beeps;
-            if (ride_tick(&s_ride, now, utc_now(), &sample, &beeps)) {
-                recorder_add(&sample);
-            }
+            sampled = ride_tick(&s_ride, now, utc_now(), &sample, &beeps);
             if (beeps) {
                 s_beeps_left = beeps;
             }
@@ -225,9 +226,15 @@ static void task(void *arg)
         bool start = s_start_pending;
         unlock();
 
-        if (web_on) {
+        if (sampled) {
+            recorder_add(&sample);  // SD write + fsync every 10 s: without the lock, the UI keeps running
+        }
+        if (web_off) {
+            web_stop();
+        } else if (web_on) {
             web_start(&s_web_cfg);
         }
+        web_poll();
         // No Bluetooth scanning while Wi-Fi looks for the home network (shared radio; at
         // -75 dBm the join kept failing with "no AP found"). Bounded: the access point
         // starts after 15 s, a ride stops Wi-Fi. Connected devices are not affected.
@@ -262,6 +269,7 @@ static void task(void *arg)
                 len_m = route_length_m(s_start_route);
             }
             unlock();
+            recorder_recover_retry();  // the new ride takes over the journal
             bool race = len_m && recorder_find_ghost(user, route, len_m, &s_ghost);
             lock();
             s_status.start_wait = false;
@@ -354,6 +362,13 @@ void app_web_start(void)
 {
     lock();
     s_web_request = true;  // the control task starts it if no ride is running or starting
+    unlock();
+}
+
+void app_web_stop(void)
+{
+    lock();
+    s_web_off = true;
     unlock();
 }
 

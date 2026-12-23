@@ -2,7 +2,7 @@ idf_component_register(
     SRCS "web.c" "www_install.c"
     INCLUDE_DIRS "include"
     REQUIRES settings
-    PRIV_REQUIRES bsp_s3lcd4 workout route ics wwwpack esp_wifi esp_netif lwip esp_event esp_http_server app_update esp_timer esp_app_format bootloader_support json mbedtls
+    PRIV_REQUIRES sdfile bsp_s3lcd4 workout route ics wwwpack esp_wifi esp_netif lwip esp_event esp_http_server app_update esp_timer esp_app_format bootloader_support json mbedtls
 )
 
 # The web app inside the firmware (www_install.c): tools/pack_www.py, rebuilt when a file changes

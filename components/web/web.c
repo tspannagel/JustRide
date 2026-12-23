@@ -1,6 +1,7 @@
 #include "web.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -28,6 +29,7 @@
 #include "ics.h"
 #include "mdns.h"
 #include "route.h"
+#include "sdfile.h"
 #include "workout.h"
 
 static const char *TAG = "web";
@@ -38,6 +40,7 @@ static const char *TAG = "web";
 #define STA_TIMEOUT_US (15 * 1000000)
 #define STA_RETRY_US (30 * 1000000)  // home Wi-Fi retries while our own access point runs
 #define LOCK_BUSY_US (200 * 1000)     // a timer that found the lock taken tries again this much later
+#define HTTP_RETRY_US (10 * 1000000)
 #define CHUNK 4096
 #define OTA_WINDOW_US (5 * 60 * 1000000LL)
 #define PLAN_MAX_BYTES (32 * 1024)
@@ -224,8 +227,12 @@ static esp_err_t send_file(httpd_req_t *req, const char *path, const char *cache
         gz = true;
     } else {
         snprintf(real, sizeof(real), "%s", path);
+        st.st_mode = 0;
         if (stat(real, &st) != 0 || S_ISDIR(st.st_mode)) {
-            return httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "not found");
+            // "Can't read" is not "there is none": the NAS deletes a plan on a 404
+            return errno == ENOENT || S_ISDIR(st.st_mode)
+                       ? httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "not found")
+                       : httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "SD card can't be read");
         }
     }
 
@@ -255,8 +262,11 @@ static esp_err_t send_file(httpd_req_t *req, const char *path, const char *cache
         s_xfer_done += (uint32_t)n;
     }
     s_xfer = false;
-    if (s_abort) {
-        err = ESP_FAIL;  // closes the connection: the client sees a cut-off transfer, not a short file
+    if (s_abort || (err == ESP_OK && s_xfer_done != (uint32_t)st.st_size)) {
+        // Closes the connection: the client sees a cut-off transfer, not a short file
+        ESP_LOGE(TAG, "%s: sent %u of %u bytes%s", real, (unsigned)s_xfer_done, (unsigned)st.st_size,
+                 ferror(f) ? " (SD read error)" : "");
+        err = ESP_FAIL;
     }
     fclose(f);
     return err == ESP_OK ? httpd_resp_send_chunk(req, NULL, 0) : err;
@@ -331,6 +341,8 @@ typedef struct {
     httpd_req_t *req;
     size_t len;
     bool first;
+    bool sent;      // part of the list is out already
+    bool sd_error;  // the list is incomplete
     esp_err_t err;
     const char *user;  // h_api_rides: the rider folder being listed
 } json_out_t;
@@ -339,6 +351,7 @@ static void out_flush(json_out_t *o)
 {
     if (o->len && o->err == ESP_OK) {
         o->err = httpd_resp_send_chunk(o->req, s_buf, (ssize_t)o->len);
+        o->sent = true;
     }
     o->len = 0;
 }
@@ -364,8 +377,16 @@ static void out_file(json_out_t *o, const char *user, const bsp_dirent_t *e)
     o->first = false;
 }
 
+// An incomplete list must never look like a complete one: the NAS and the web app would take the
+// missing files for deleted
 static esp_err_t out_end(json_out_t *o)
 {
+    if (o->sd_error || s_abort) {
+        if (o->sent) {
+            return ESP_FAIL;  // closes the connection
+        }
+        return httpd_resp_send_err(o->req, HTTPD_500_INTERNAL_SERVER_ERROR, "SD card can't be read");
+    }
     out_str(o, "]");
     out_flush(o);
     return o->err == ESP_OK ? httpd_resp_send_chunk(o->req, NULL, 0) : o->err;
@@ -387,7 +408,7 @@ static bool rider_dir(const bsp_dirent_t *e, void *ctx)
         char rel[24];
         snprintf(rel, sizeof(rel), "rides/%s", e->name);
         o->user = e->name;
-        bsp_sd_list(rel, ride_entry, o);
+        o->sd_error |= !bsp_sd_list(rel, ride_entry, o);
     }
     return o->err == ESP_OK && !s_abort;
 }
@@ -402,7 +423,7 @@ static esp_err_t h_api_rides(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     json_out_t o = {.req = req, .first = true};
     out_str(&o, "[");
-    bsp_sd_list("rides", rider_dir, &o);
+    o.sd_error |= !bsp_sd_list("rides", rider_dir, &o);
     return out_end(&o);
 }
 
@@ -602,8 +623,7 @@ static esp_err_t receive_file(httpd_req_t *req, const char *path, size_t max, bo
     s_xfer = false;
     ok = fclose(f) == 0 && ok && left == 0;
     if (ok) {
-        remove(path);
-        ok = rename(tmp, path) == 0;
+        ok = sdfile_replace(tmp, path);
     } else {
         remove(tmp);
     }
@@ -789,7 +809,7 @@ static esp_err_t h_api_workouts(httpd_req_t *req)
     httpd_resp_set_hdr(req, "Cache-Control", "no-cache");
     json_out_t o = {.req = req, .first = true};
     out_str(&o, "[");
-    bsp_sd_list("workouts", workout_entry, &o);
+    o.sd_error |= !bsp_sd_list("workouts", workout_entry, &o);
     return out_end(&o);
 }
 
@@ -949,6 +969,8 @@ static esp_err_t h_ota(httpd_req_t *req)
     return ESP_OK;
 }
 
+static int64_t s_http_retry;
+
 static void http_start(void)
 {
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -957,7 +979,9 @@ static void http_start(void)
     cfg.lru_purge_enable = true;
     cfg.max_uri_handlers = 20;
     if (httpd_start(&s_http, &cfg) != ESP_OK) {
-        ESP_LOGE(TAG, "HTTP server failed");
+        ESP_LOGE(TAG, "HTTP server failed, trying again in %d s", HTTP_RETRY_US / 1000000);
+        s_http = NULL;
+        s_http_retry = esp_timer_get_time() + HTTP_RETRY_US;
         return;
     }
     const httpd_uri_t uris[] = {
@@ -1165,6 +1189,18 @@ void web_start(const settings_t *s)
     if (mdns_init() == ESP_OK) {
         mdns_hostname_set(HOSTNAME);
         mdns_service_add(NULL, "_http", "_tcp", 80, NULL, 0);
+    }
+    xSemaphoreGive(s_lock);
+}
+
+void web_poll(void)
+{
+    if (!s_running || s_http || s_closing || esp_timer_get_time() < s_http_retry) {
+        return;
+    }
+    xSemaphoreTake(s_lock, portMAX_DELAY);
+    if (s_running && !s_http) {
+        http_start();
     }
     xSemaphoreGive(s_lock);
 }

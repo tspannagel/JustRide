@@ -76,7 +76,7 @@ bool app_delete_user(const char *id) { return true; }
 bool app_set_tz(const char *posix) { return true; }
 bool settings_valid_name(const char *name) { return true; }
 
-void web_stop(void) {}
+void app_web_stop(void) {}
 bool web_running(void) { return g_web_on; }
 bool web_ota_allowed(void) { return false; }
 void web_allow_ota(void) {}

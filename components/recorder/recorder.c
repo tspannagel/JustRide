@@ -1,5 +1,7 @@
 #include "recorder.h"
 
+#include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +12,7 @@
 #include "esp_log.h"
 #include "rec_csv.h"
 #include "rec_fit.h"
+#include "sdfile.h"
 
 static const char *TAG = "rec";
 
@@ -18,6 +21,8 @@ static const char *TAG = "rec";
 #define PENDING_SIZE (FLUSH_EVERY_S * 2 * CSV_ROW_MAX)
 
 #define IO_BUF 4096
+#define BUSY_TRIES 20  // a file being read by the web server: wait up to 5 s
+#define BUSY_WAIT_US 250000
 
 static ride_sample_t *s_buf;  // PSRAM, RECORDER_MAX_S samples
 // stdio buffer (PSRAM) for the bulk files: newlib's default of 128 bytes turned every row
@@ -28,6 +33,7 @@ static FILE *s_csv;
 static char s_pending[PENDING_SIZE];
 static size_t s_pending_len;
 static bool s_write_error;
+static bool s_recover_pending;  // the journal's ride could not be read yet
 static bool s_saved;  // the last ride is finished and complete on the card, samples still in s_buf
 
 static struct {
@@ -75,7 +81,11 @@ static bool valid_user_id(const char *id)
 
 static void flush(void)
 {
-    if (!s_csv || s_pending_len == 0) {
+    if (!s_csv) {
+        s_pending_len = 0;  // memory only: recorder_finish() writes the whole CSV
+        return;
+    }
+    if (s_pending_len == 0) {
         return;
     }
     bool ok = fwrite(s_pending, 1, s_pending_len, s_csv) == s_pending_len;
@@ -129,6 +139,8 @@ bool recorder_start(uint32_t start_utc, const rec_info_t *info)
     s_csv = fopen(p, "w");
     if (s_csv) {
         fputs(CSV_RIDE_HEADER, s_csv);
+    } else {
+        s_write_error = true;  // written from memory at the end, in case the card is back by then
     }
     FILE *j = fopen(JOURNAL, "w");
     if (j) {
@@ -174,12 +186,14 @@ static bool append(const char *file, const char *header, const char *text)
     return fclose(f) == 0 && ok;
 }
 
-// The whole per-second CSV from memory
+// The whole per-second CSV from memory. Via a temporary file: if this fails too, the rows
+// that did reach the card stay.
 static bool write_csv(void)
 {
-    char p[64];
+    char p[64], tmp[72];
     path(p, sizeof(p), "csv");
-    FILE *f = bopen(p, "w");
+    snprintf(tmp, sizeof(tmp), "%s.tmp", p);
+    FILE *f = bopen(tmp, "w");
     if (!f) {
         return false;
     }
@@ -190,7 +204,12 @@ static bool write_csv(void)
             ok = fputs(row, f) >= 0 && ok;
         }
     }
-    return fclose(f) == 0 && ok;
+    ok = fclose(f) == 0 && ok;
+    if (!ok) {
+        remove(tmp);
+        return false;
+    }
+    return sdfile_replace(tmp, p);
 }
 
 static bool write_fit(void)
@@ -270,10 +289,11 @@ bool recorder_finish(int16_t bests[METRICS_N_BESTS])
     if (!s_buf) {
         return false;
     }
+    bool csv_ok = true;
     if (s_write_error && s_n >= RECORDER_MIN_S) {
-        write_csv();  // the whole CSV from memory in case the card came back
+        csv_ok = write_csv();  // the whole CSV from memory in case the card came back
     }
-    bool saved = write_outputs();
+    bool saved = write_outputs() && csv_ok;
     s_saved = saved;
     if (s_n >= RECORDER_MIN_S) {
         // Even if the SD card failed: an FTP test's result is still worth offering
@@ -295,6 +315,7 @@ static bool redate_rows(const char *name, const char *old_id, uint32_t new_start
     while (ok && fgets(line, sizeof(line), in)) {
         ok = csv_redate_line(row, sizeof(row), line, old_id, s_meta.id, new_start) && fputs(row, out) >= 0;
     }
+    ok = ok && !ferror(in);  // a half-read history must not replace the whole one
     if (in) {
         fclose(in);
     }
@@ -302,11 +323,19 @@ static bool redate_rows(const char *name, const char *old_id, uint32_t new_start
         ok = fflush(out) == 0 && fsync(fileno(out)) == 0 && ok;
         ok = fclose(out) == 0 && ok;
     }
-    ok = ok && remove(p) == 0 && rename(tmp, p) == 0;
     if (!ok) {
         remove(tmp);
+        return false;
     }
-    return ok;
+    // Wi-Fi is on: the NAS or the web app may be reading the file right now
+    for (int i = 0; remove(p) != 0 && errno != ENOENT; i++) {
+        if (i >= BUSY_TRIES) {
+            remove(tmp);
+            return false;
+        }
+        usleep(BUSY_WAIT_US);
+    }
+    return rename(tmp, p) == 0;  // a power cut or error here: restore_tables() at the next start
 }
 
 bool recorder_redate(int64_t delta_s, int32_t utc_offset_s)
@@ -336,10 +365,40 @@ bool recorder_redate(int64_t delta_s, int32_t utc_offset_s)
     return ok;
 }
 
+// A power cut while redate_rows() swapped a file: every rider's history is back
+static void restore_tables(void)
+{
+    DIR *d = opendir(RIDES_DIR);
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        if (valid_user_id(e->d_name)) {
+            char p[64];
+            snprintf(p, sizeof(p), RIDES_DIR "/%.7s/summary.csv", e->d_name);
+            sdfile_restore(p);
+            snprintf(p, sizeof(p), RIDES_DIR "/%.7s/bests.csv", e->d_name);
+            sdfile_restore(p);
+        }
+    }
+    if (d) {
+        closedir(d);
+    }
+}
+
+void recorder_recover_retry(void)
+{
+    if (s_recover_pending) {
+        recorder_recover();
+    }
+}
+
 void recorder_recover(void)
 {
+    s_recover_pending = false;
+    restore_tables();
+    errno = 0;
     FILE *j = fopen(JOURNAL, "r");
     if (!j || !s_buf) {
+        s_recover_pending = !j && errno != ENOENT;
         if (j) {
             fclose(j);
         }
@@ -356,7 +415,13 @@ void recorder_recover(void)
     if (ok && fgets(info->workout, sizeof(info->workout), j)) {
         info->workout[strcspn(info->workout, "\r\n")] = 0;
     }
+    bool unread = ferror(j) != 0;
     fclose(j);
+    if (unread) {
+        ESP_LOGE(TAG, "journal can't be read (SD error), tried again later");
+        s_recover_pending = true;
+        return;
+    }
     s_meta.start_utc = (uint32_t)start;
     info->ftp_w = (uint16_t)(ftp <= 600 ? ftp : 0);
     info->weight_kg = (uint8_t)(weight <= 255 ? weight : 0);
@@ -370,7 +435,9 @@ void recorder_recover(void)
 
     char p[64];
     path(p, sizeof(p), "csv");
+    errno = 0;
     FILE *f = bopen(p, "r");
+    bool failed = !f && errno != ENOENT;  // no file at all: the card wasn't writable at the start
     s_n = 0;
     char row[CSV_ROW_MAX + 2];
     while (f && s_n < RECORDER_MAX_S && fgets(row, sizeof(row), f)) {
@@ -379,7 +446,15 @@ void recorder_recover(void)
         }
     }
     if (f) {
+        failed = ferror(f) != 0;
         fclose(f);
+    }
+    if (failed) {
+        // Not "a short ride": deleting or cutting it here would lose what is on the card
+        ESP_LOGE(TAG, "ride %s/%s can't be read (SD error), kept for another try", info->user_id, s_meta.id);
+        s_n = 0;
+        s_recover_pending = true;
+        return;
     }
     ESP_LOGW(TAG, "recovering interrupted ride %s/%s (%u s)", info->user_id, s_meta.id, (unsigned)s_n);
     write_outputs();

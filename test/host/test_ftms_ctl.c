@@ -227,7 +227,7 @@ static void test_resistance_rejected_flat_sim(void)
     CHECK_EQ(step(&c, &RES0, t + 1500, buf), FTMS_OP_SIM);
 }
 
-static void test_other_rejection_not_retried(void)
+static void test_other_rejection_retried(void)
 {
     ftms_ctl_t c;
     uint8_t buf[FTMS_CP_MAX_LEN];
@@ -235,11 +235,34 @@ static void test_other_rejection_not_retried(void)
     control_cmd_t a = erg(300), b = erg(310);
     CHECK_EQ(step(&c, &a, t, buf), FTMS_OP_TARGET_POWER);
     CHECK_EQ(ftms_ctl_on_response(&c, FTMS_OP_TARGET_POWER, 0x03, t + 20), FTMS_CTL_RESP_REJECTED);
-    for (uint32_t u = t + 250; u < t + 5000; u += 50) {
-        CHECK_EQ(step(&c, &a, u, buf), -1);
+    // Not hammered: tried again after 2, 4, 8, 16, 30, 30 s
+    const uint32_t gap[] = {2000, 4000, 8000, 16000, 30000, 30000};
+    t += 20;
+    for (int i = 0; i < 6; i++) {
+        for (uint32_t u = 250; u < gap[i]; u += 50) {
+            CHECK_EQ(step(&c, &a, t + u, buf), -1);
+        }
+        t += gap[i];
+        CHECK_EQ(step(&c, &a, t, buf), FTMS_OP_TARGET_POWER);
+        CHECK_EQ(ftms_ctl_on_response(&c, FTMS_OP_TARGET_POWER, 0x04, t), FTMS_CTL_RESP_REJECTED);
     }
-    // a new target is sent
-    CHECK_EQ(step(&c, &b, t + 5000, buf), FTMS_OP_TARGET_POWER);
+    // a new target is sent at once; accepted, it isn't repeated
+    CHECK_EQ(step(&c, &b, t + 250, buf), FTMS_OP_TARGET_POWER);
+    CHECK_EQ(ftms_ctl_on_response(&c, FTMS_OP_TARGET_POWER, FTMS_RESULT_SUCCESS, t + 260), FTMS_CTL_RESP_OK);
+    for (uint32_t u = 500; u < 60000; u += 50) {
+        CHECK_EQ(step(&c, &b, t + u, buf), -1);
+    }
+}
+
+// The control task hangs: the trainer goes to lowest resistance instead of keeping the target
+static void test_stale_command(void)
+{
+    control_cmd_t a = erg(300);
+    CHECK_EQ(ftms_ctl_fresh(&a, 0).target_w, 300);
+    CHECK_EQ(ftms_ctl_fresh(&a, FTMS_CTL_STALE_MS).kind, CMD_ERG);
+    control_cmd_t s = ftms_ctl_fresh(&a, FTMS_CTL_STALE_MS + 1);
+    CHECK_EQ(s.kind, CMD_RESISTANCE);
+    CHECK_EQ(s.level, 0);
 }
 
 static void check_control_retaken(ftms_ctl_t *c, uint32_t lost_at, const control_cmd_t *d, uint8_t want_op)
@@ -396,7 +419,8 @@ int main(void)
     test_write_failed();
     test_reconnect_resends_target();
     test_resistance_rejected_flat_sim();
-    test_other_rejection_not_retried();
+    test_other_rejection_retried();
+    test_stale_command();
     test_control_lost_result();
     test_control_lost_status();
     test_control_lost_while_down();

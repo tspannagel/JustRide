@@ -19,6 +19,8 @@ typedef struct {
 } evt_t;
 
 void evbus_init(void);
-// Never blocks; returns false (and the event is dropped) if the queue is full.
+// Never blocks; returns false (and the event is dropped) if the queue is full. The last slots
+// are kept for taps, buttons and device events: sensor data is dropped first.
 bool evbus_post(const evt_t *e);
+uint32_t evbus_dropped(void);  // since start-up, for `diag mem`
 bool evbus_get(evt_t *e, TickType_t wait);
