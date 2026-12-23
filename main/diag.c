@@ -9,6 +9,7 @@
 #include "drv_zap.h"
 #include "esp_console.h"
 #include "esp_heap_caps.h"
+#include "evbus.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -216,6 +217,7 @@ static int cmd_mem(int argc, char **argv)
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
            (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA),
            (unsigned)heap_caps_get_minimum_free_size(MALLOC_CAP_DMA), (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+    printf("events dropped (queue full): %u\n", (unsigned)evbus_dropped());
     return 0;
 }
 

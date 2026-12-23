@@ -58,6 +58,8 @@ const workout_t *app_workout(void);
 // Ask for Wi-Fi on. The control task turns it on unless a ride is running or starting
 // (only that task switches Wi-Fi on, so a ride never starts with it on).
 void app_web_start(void);
+// Wi-Fi off, also by the control task: stopping waits for running web requests.
+void app_web_stop(void);
 
 // Settings and user changes, only while idle. Saved to the SD card.
 void app_get_settings(settings_t *s);

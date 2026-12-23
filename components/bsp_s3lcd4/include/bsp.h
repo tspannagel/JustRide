@@ -60,6 +60,7 @@ typedef struct {
 
 // Every entry of a folder below BSP_SD_MOUNT (e.g. "rides/u1"), with size and time from
 // the folder itself: one pass over the folder instead of a stat() per file, which on FAT
-// searches the whole folder again each time. cb returns false to stop. False if the folder
-// can't be opened.
+// searches the whole folder again each time. cb returns false to stop. A missing
+// folder is an empty one. False if the card can't be read (or the list is cut off by an error):
+// never take that for "no files".
 bool bsp_sd_list(const char *rel_dir, bool (*cb)(const bsp_dirent_t *e, void *ctx), void *ctx);
