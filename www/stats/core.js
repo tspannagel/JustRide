@@ -16,9 +16,13 @@ export const api = {
     if (!r.ok) throw new Error(`${url}: ${r.status}`);
     return r.json();
   },
+  // null: there is no such file
   async text(url) {
     const r = await fetch(url, { cache: 'no-cache' });
-    return r.ok ? r.text() : null;
+    if (r.status === 404) return null;
+    // "No such file" and "the device couldn't read it" must not look the same to the plan
+    if (!r.ok) throw new Error(`${decodeURIComponent(url)}: ${r.status}`);
+    return r.text();
   },
   async send(method, url, body) {
     const r = await fetch(url, { method, headers: { 'X-JustRide': '1' }, body });

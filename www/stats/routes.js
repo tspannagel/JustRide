@@ -195,7 +195,7 @@ export async function showRoutes() {
     try { await api.deleteWorkout(b.dataset.del); toast('Deleted'); showRoutes(); } catch (err) { toast(err.message, 'bad'); }
   };
   for (const [i, f] of files.entries()) {
-    const r = parseRouteText(await api.text(`/workouts/${encodeURIComponent(f.name)}`));
+    const r = parseRouteText(await api.text(`/workouts/${encodeURIComponent(f.name)}`).catch(() => null));
     $(`#rt-${i} .rt-body`).outerHTML = r ? `${profileSvg(r.ele)}<div class="tiles compact">${stats(profileInfo(r.ele))}</div>`
       : '<p class="muted small">Not a route file this app can read.</p>';
   }

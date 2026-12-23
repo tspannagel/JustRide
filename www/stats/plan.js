@@ -296,6 +296,8 @@ const owner = (cur, legacy) => {
 
 // Writes the next days, removes this plan's older files. Returns {written, removed, kept}.
 export async function syncPlan(user, plan, ctx, riderLabel) {
+  // Without the rides every past session looks missed: the replan would move and delete workouts
+  if (!ctx.ridesOk && plan.sessions?.length) throw new Error('the rides could not be read. Reload the page');
   const today = todayKey(), until = addDays(today, SYNC_DAYS - 1);
   const want = new Map();
   for (const s of upcoming(replan(plan, rideDays(ctx.rides || []), today), today)) {
