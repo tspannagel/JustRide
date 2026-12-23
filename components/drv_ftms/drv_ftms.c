@@ -46,6 +46,13 @@ typedef struct {
 static QueueHandle_t s_msgs;     // host task -> driver task
 static QueueHandle_t s_desired;  // length-1 mailbox
 
+typedef struct {
+    control_cmd_t cmd;
+    uint32_t t_ms;  // when the control task gave it
+} desired_t;
+
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
 static void on_ready(uint16_t conn)
 {
     ftms_msg_t m = {.type = 0, .conn = conn};
@@ -87,14 +94,17 @@ static void on_notify(uint16_t conn, int idx, const uint8_t *d, uint16_t len)
     }
 }
 
-void drv_ftms_set(const control_cmd_t *cmd) { xQueueOverwrite(s_desired, cmd); }
-
-static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+void drv_ftms_set(const control_cmd_t *cmd)
+{
+    desired_t d = {.cmd = *cmd, .t_ms = now_ms()};
+    xQueueOverwrite(s_desired, &d);
+}
 
 static void task(void *arg)
 {
     uint16_t conn = 0xFFFF;
-    control_cmd_t desired = {.kind = CMD_RESISTANCE, .level = 0};
+    desired_t d = {.cmd = {.kind = CMD_RESISTANCE, .level = 0}};
+    bool stale = false;
     ftms_ctl_t ctl;
     ftms_ctl_init(&ctl);
 
@@ -128,7 +138,13 @@ static void task(void *arg)
                 }
             }
         }
-        xQueuePeek(s_desired, &desired, 0);
+        xQueuePeek(s_desired, &d, 0);
+        uint32_t age = now_ms() - d.t_ms;
+        control_cmd_t desired = ftms_ctl_fresh(&d.cmd, age);
+        if (stale != (age > FTMS_CTL_STALE_MS)) {
+            stale = !stale;
+            ESP_LOGW(TAG, "%s", stale ? "no command from the control task: lowest resistance" : "commands are back");
+        }
 
         uint8_t buf[FTMS_CP_MAX_LEN];
         size_t len = ftms_ctl_step(&ctl, &desired, now_ms(), buf);
@@ -144,8 +160,8 @@ static void task(void *arg)
 void drv_ftms_init(void)
 {
     s_msgs = xQueueCreate(8, sizeof(ftms_msg_t));
-    s_desired = xQueueCreate(1, sizeof(control_cmd_t));
+    s_desired = xQueueCreate(1, sizeof(desired_t));
     control_cmd_t safe = {.kind = CMD_RESISTANCE, .level = 0};
-    xQueueOverwrite(s_desired, &safe);
+    drv_ftms_set(&safe);
     xTaskCreatePinnedToCore(task, "ftms", 4096, NULL, 6, NULL, 1);
 }
