@@ -7,6 +7,7 @@
 
 #include <ctype.h>
 #include <dirent.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <stdio.h>
@@ -93,7 +94,7 @@ static lv_obj_t *pv_title, *pv_profile, *pv_val[4], *pv_cap[4], *pv_icon[4], *pv
 EXT_RAM_BSS_ATTR static workout_t s_preview;  // workout shown on the preview screen (PSRAM)
 EXT_RAM_BSS_ATTR static route_t s_route_pv;   // route shown there instead (s_pv_route)
 static bool s_pv_route;
-static const char *s_preview_path;   // points into s_paths; NULL: built in memory (adaptive ride, FTP test)
+static const char *s_preview_path;   // points into s_files; NULL: built in memory (adaptive ride, FTP test)
 static lv_obj_t *s_preview_from;     // screen the preview's back button returns to
 static lv_obj_t *ad_dur, *ad_power, *ad_hr, *ad_avg_label;
 static struct {
@@ -108,7 +109,13 @@ static lv_obj_t *r_time, *r_info, *r_power_card, *r_power_cap, *r_power, *r_targ
 static lv_obj_t *r_pause_label, *r_grade_minus, *r_grade_plus, *r_skip;
 static lv_obj_t *sum_saved, *sum_note, *sum_val[9], *sum_ftp_btn, *sum_ftp_label, *sum_hr_btn, *sum_hr_label;
 
-static char s_paths[MAX_LIST][80];
+// The files behind the workout list, sorted: folder entries, so no stat() per file
+typedef struct {
+    char path[80];  // first: cmp_workout() and on_workout() take it as a string
+    uint32_t size;
+    int64_t mtime;
+} wo_file_t;
+EXT_RAM_BSS_ATTR static wo_file_t s_files[MAX_LIST];
 
 // ---- Helpers ------------------------------------------------------------------
 
@@ -318,6 +325,7 @@ typedef struct {
     int32_t pos_s;  // workout time to mark, < 0: none
     const route_t *route;  // instead of w: the route's elevation
     int32_t pos_m;         // distance to mark, < 0: none
+    int32_t lo, hi;        // the route's lowest and highest point (route_profile)
 } profile_t;
 
 static profile_t s_pv_prof, s_ride_prof;
@@ -353,10 +361,28 @@ static uint8_t grade_zone(int16_t g)
 
 static uint32_t grade_color(int16_t g) { return ZONE_RGB[grade_zone(g)]; }
 
+// Looks at every point (up to 20000) once, not on each redraw
+static profile_t route_profile(const route_t *r, int32_t pos_m)
+{
+    int32_t lo = r->ele_cm[0], hi = r->ele_cm[0];
+    for (uint32_t i = 1; i < r->n; i++) {
+        lo = r->ele_cm[i] < lo ? r->ele_cm[i] : lo;
+        hi = r->ele_cm[i] > hi ? r->ele_cm[i] : hi;
+    }
+    return (profile_t){.route = r, .pos_m = pos_m, .lo = lo, .hi = hi};
+}
+
+// Column of the position marker: a profile is only redrawn when this changes
+static int marker_x(int32_t pos, uint32_t total, int width)
+{
+    return pos < 0 || total == 0 ? -1 : (int)((uint64_t)((uint32_t)pos > total ? total : (uint32_t)pos) * width / total);
+}
+
 // A route's elevation, one column per pixel coloured by gradient; done part dimmed,
 // marker at pos_m. Solid fills (no gradients on the dark surface: RGB565 bands).
-static void draw_route(lv_obj_t *o, lv_layer_t *layer, const route_t *r, int32_t pos_m)
+static void draw_route(lv_obj_t *o, lv_layer_t *layer, const profile_t *p)
 {
+    const route_t *r = p->route;
     lv_area_t a;
     lv_obj_get_content_coords(o, &a);
     int width = lv_area_get_width(&a), height = lv_area_get_height(&a);
@@ -364,13 +390,9 @@ static void draw_route(lv_obj_t *o, lv_layer_t *layer, const route_t *r, int32_t
     if (width <= 0 || width > BSP_LCD_W || height <= 0 || len == 0) {
         return;
     }
-    int32_t lo = r->ele_cm[0], hi = r->ele_cm[0];
-    for (uint32_t i = 1; i < r->n; i++) {
-        lo = r->ele_cm[i] < lo ? r->ele_cm[i] : lo;
-        hi = r->ele_cm[i] > hi ? r->ele_cm[i] : hi;
-    }
+    int32_t lo = p->lo, hi = p->hi;
     int32_t range = hi - lo < 5000 ? 5000 : hi - lo;  // at least 50 m: flat routes stay flat
-    int marker = pos_m < 0 ? -1 : (int)((uint64_t)(pos_m > (int32_t)len ? len : (uint32_t)pos_m) * width / len);
+    int marker = marker_x(p->pos_m, len, width);
     for (int x = 0; x < width; x++) {
         uint32_t d = (uint32_t)(((2ULL * x + 1) * len) / (2ULL * width));
         int y = a.y2 - (int)((int64_t)(route_ele_cm(r, d) - lo) * (height - 2) / range);
@@ -391,7 +413,7 @@ static void draw_profile(lv_event_t *e)
 {
     const profile_t *p = lv_event_get_user_data(e);
     if (p->route) {
-        draw_route(lv_event_get_target_obj(e), lv_event_get_layer(e), p->route, p->pos_m);
+        draw_route(lv_event_get_target_obj(e), lv_event_get_layer(e), p);
         return;
     }
     const workout_t *w = p->w;
@@ -437,7 +459,7 @@ static void draw_profile(lv_event_t *e)
             rgb3[c][x] = (uint8_t)col[x];
         }
     }
-    int marker = p->pos_s < 0 ? -1 : (int)((uint64_t)p->pos_s * width / w->total_s);
+    int marker = marker_x(p->pos_s, w->total_s, width);
     lv_draw_rect_dsc_t d;
     for (int x = 0; x < width; x++) {
         lv_color_t c = lv_color_make(rgb3[0][x], rgb3[1][x], rgb3[2][x]);
@@ -491,6 +513,39 @@ static void show(lv_obj_t *o, bool on)
         lv_obj_remove_flag(o, LV_OBJ_FLAG_HIDDEN);
     } else {
         lv_obj_add_flag(o, LV_OBJ_FLAG_HIDDEN);
+    }
+}
+
+// For everything the refresh timer calls four times a second. LVGL redraws a label or style that
+// is set, also to the value it already has, and drawing into PSRAM is the CPU's biggest job.
+static void set_text(lv_obj_t *l, const char *text)
+{
+    if (strcmp(lv_label_get_text(l), text) != 0) {
+        lv_label_set_text(l, text);
+    }
+}
+
+__attribute__((format(printf, 2, 3))) static void set_textf(lv_obj_t *l, const char *fmt, ...)
+{
+    char buf[192];
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
+    va_end(ap);
+    set_text(l, buf);
+}
+
+static void set_color(lv_obj_t *o, uint32_t c)
+{
+    if (!lv_color_eq(lv_obj_get_style_text_color(o, 0), rgb(c))) {
+        lv_obj_set_style_text_color(o, rgb(c), 0);
+    }
+}
+
+static void set_bg(lv_obj_t *o, uint32_t c, lv_part_t part)
+{
+    if (!lv_color_eq(lv_obj_get_style_bg_color(o, part), rgb(c))) {
+        lv_obj_set_style_bg_color(o, rgb(c), part);
     }
 }
 
@@ -849,7 +904,7 @@ static void update_home(const ride_view_t *v, const app_status_t *st)
         return;
     }
     const user_t *u = settings_user(&s);
-    lv_label_set_text_fmt(home_user, "%s  " LV_SYMBOL_DOWN, u->name);
+    set_textf(home_user, "%s  " LV_SYMBOL_DOWN, u->name);
 
     char today[11], key[24];
     today_key(&s, today);
@@ -861,17 +916,17 @@ static void update_home(const ride_view_t *v, const app_status_t *st)
         time_t local = now + tz_offset(s.tz, (uint32_t)now);
         struct tm tm;
         gmtime_r(&local, &tm);
-        lv_label_set_text_fmt(home_clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
-        lv_label_set_text_fmt(home_date, "%s %d %s", wd[tm.tm_wday], tm.tm_mday, mo[tm.tm_mon]);
+        set_textf(home_clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
+        set_textf(home_date, "%s %d %s", wd[tm.tm_wday], tm.tm_mday, mo[tm.tm_mon]);
     } else {
-        lv_label_set_text(home_clock, "--:--");
-        lv_label_set_text(home_date, "");
+        set_text(home_clock, "--:--");
+        set_text(home_date, "");
     }
 
     const bool on[4] = {st->trainer, st->hr, st->controller, st->receivers > 0};
     for (int i = 0; i < 4; i++) {
-        lv_obj_set_style_text_color(home_dev[i], rgb(on[i] ? C_TEXT : C_DIM), 0);
-        lv_obj_set_style_bg_color(home_dot[i], rgb(on[i] ? C_OK : C_DIM), 0);
+        set_color(home_dev[i], on[i] ? C_TEXT : C_DIM);
+        set_bg(home_dot[i], on[i] ? C_OK : C_DIM, 0);
     }
     int bars;
     web_link_t link = web_link(&bars);
@@ -881,7 +936,7 @@ static void update_home(const ride_view_t *v, const app_status_t *st)
         lv_obj_invalidate(home_wifi);
     }
 
-    lv_label_set_text_fmt(home_warn, "%s%s%s", st->sd_ok ? "" : LV_SYMBOL_WARNING " No SD card: rides are not saved",
+    set_textf(home_warn, "%s%s%s", st->sd_ok ? "" : LV_SYMBOL_WARNING " No SD card: rides are not saved",
                           !st->sd_ok && !st->clock_ok ? "\n" : "",
                           st->clock_ok ? "" : LV_SYMBOL_WARNING " Clock not set: waiting for Wi-Fi");
     bool warn = !st->sd_ok || !st->clock_ok, test = !u->ftp_known;
@@ -1098,7 +1153,7 @@ static void open_route_preview(const char *path)
     s_pv_route = true;
     s_preview_path = path;
     s_preview_from = scr_workouts;
-    s_pv_prof = (profile_t){.route = &s_route_pv, .pos_m = -1};
+    s_pv_prof = route_profile(&s_route_pv, -1);
     lv_obj_invalidate(pv_profile);
     go(scr_preview);
 }
@@ -1331,7 +1386,7 @@ typedef struct {
     uint8_t c[MINI_W]; // ZONE_RGB index
 } wo_item_t;
 
-// s_items: the rows on screen (index as s_paths; MAX_LIST: built-in ramp test).
+// s_items: the rows on screen (index as s_files; MAX_LIST: built-in ramp test).
 // s_cache: the previous list, so unchanged files aren't read again. Both in PSRAM.
 EXT_RAM_BSS_ATTR static wo_item_t s_items[MAX_LIST + 1], s_cache[MAX_LIST];
 static int s_n_cache;
@@ -1406,21 +1461,20 @@ static void mini_route(wo_item_t *it, const route_t *r)
 
 // Reads one file for its row, or takes the row from the previous list if the file is unchanged.
 // s_preview and s_route_pv are free while the list is built: used as scratch.
-static void load_item(wo_item_t *it, const char *path)
+static void load_item(wo_item_t *it, const wo_file_t *f)
 {
+    const char *path = f->path;
     const char *file = strrchr(path, '/') + 1;
-    struct stat st;
-    bool have = stat(path, &st) == 0;
-    for (int i = 0; have && i < s_n_cache; i++) {
-        if (s_cache[i].size == (long)st.st_size && s_cache[i].mtime == st.st_mtime && strcmp(s_cache[i].file, file) == 0) {
+    for (int i = 0; i < s_n_cache; i++) {
+        if (s_cache[i].size == (long)f->size && s_cache[i].mtime == f->mtime && strcmp(s_cache[i].file, file) == 0) {
             *it = s_cache[i];
             return;
         }
     }
     memset(it, 0, sizeof(*it));
     snprintf(it->file, sizeof(it->file), "%s", file);
-    it->size = have ? (long)st.st_size : -1;
-    it->mtime = have ? st.st_mtime : 0;
+    it->size = (long)f->size;
+    it->mtime = (time_t)f->mtime;
     if (is_route(path)) {
         it->ok = app_read_route(path, &s_route_pv);
         if (it->ok) {
@@ -1504,6 +1558,48 @@ static void on_plan_more(lv_event_t *e)
     open_workouts(NULL);
 }
 
+typedef struct {
+    const settings_t *s;
+    const char *today;
+    int n;     // in s_files
+    int more;  // found but not shown: the list is full
+} wo_scan_t;
+
+// One folder entry: into s_files, which keeps the first MAX_LIST of the sorted list
+static bool scan_workout(const bsp_dirent_t *e, void *ctx)
+{
+    wo_scan_t *sc = ctx;
+    size_t len = strlen(e->name);
+    // Longer names would be cut off in s_files (and are refused by the upload page too)
+    bool zwo = len >= 5 && strcasecmp(e->name + len - 4, ".zwo") == 0;
+    if (e->dir || e->name[0] == '.' || len > 60 || !(zwo || is_route(e->name))) {
+        return true;
+    }
+    char date[11];
+    const char *what;
+    if (is_plan(e->name) &&
+        (!plan_file(e->name, sc->s, date, &what) || strcmp(date, sc->today) < 0 || plan_ridden(e->name))) {
+        return true;  // past, ridden, or another rider's
+    }
+    wo_file_t f = {.size = e->size, .mtime = e->mtime};
+    snprintf(f.path, sizeof(f.path), WORKOUT_DIR "/%.60s", e->name);
+    int i = sc->n;
+    if (i == MAX_LIST) {
+        sc->more++;
+        if (cmp_workout(&f, &s_files[i - 1]) >= 0) {
+            return true;
+        }
+        i--;  // the last one makes room
+    } else {
+        sc->n++;
+    }
+    for (; i > 0 && cmp_workout(&f, &s_files[i - 1]) < 0; i--) {
+        s_files[i] = s_files[i - 1];
+    }
+    s_files[i] = f;
+    return true;
+}
+
 static void open_workouts(lv_event_t *e)
 {
     if (e) {
@@ -1511,35 +1607,20 @@ static void open_workouts(lv_event_t *e)
     }
     lv_obj_clean(wo_list);
     lv_label_set_text(wo_msg, "");
-    DIR *d = opendir(WORKOUT_DIR);
-    int n = 0;
-    struct dirent *de;
-    while (d && n < MAX_LIST && (de = readdir(d))) {
-        size_t len = strlen(de->d_name);
-        // Longer names would be cut off in s_paths (and are refused by the upload page too)
-        bool zwo = len >= 5 && strcasecmp(de->d_name + len - 4, ".zwo") == 0;
-        if (de->d_name[0] == '.' || len > 60 || !(zwo || is_route(de->d_name))) {
-            continue;
-        }
-        snprintf(s_paths[n++], sizeof(s_paths[0]), WORKOUT_DIR "/%.60s", de->d_name);
-    }
-    if (d) {
-        closedir(d);
-    }
-    qsort(s_paths, n, sizeof(s_paths[0]), cmp_workout);
-
     settings_t s;
     app_get_settings(&s);
     char today[11], date[11];
     today_key(&s, today);
+    load_ridden_plans(&s);
+    wo_scan_t scan = {.s = &s, .today = today};
+    bool read = bsp_sd_list("workouts", scan_workout, &scan);
+    int n = scan.n;
     const char *what;
     bool shown[MAX_LIST] = {false};
     char more[40] = "";  // the days behind "More plan days"
     int n_plan = 0;
-    load_ridden_plans(&s);
     for (int i = 0; i < n; i++) {
-        if (!plan_file(strrchr(s_paths[i], '/') + 1, &s, date, &what) || strcmp(date, today) < 0 ||
-            plan_ridden(strrchr(s_paths[i], '/') + 1)) {
+        if (!plan_file(strrchr(s_files[i].path, '/') + 1, &s, date, &what)) {
             continue;
         }
         char day[12], name[80];
@@ -1552,10 +1633,10 @@ static void open_workouts(lv_event_t *e)
         if (n_plan == 1) {
             caption(wo_list, "TRAINING PLAN", C_MUTED);
         }
-        load_item(&s_items[i], s_paths[i]);
+        load_item(&s_items[i], &s_files[i]);
         snprintf(name, sizeof(name), "%s: %s", day, what);
         name[strlen(name) - 4] = 0;  // without ".zwo"
-        wo_row(LV_SYMBOL_PLAY, name, s_items[i].info, &s_items[i], on_workout, s_paths[i]);
+        wo_row(LV_SYMBOL_PLAY, name, s_items[i].info, &s_items[i], on_workout, s_files[i].path);
         shown[i] = true;
     }
     if (more[0]) {
@@ -1573,26 +1654,30 @@ static void open_workouts(lv_event_t *e)
     wo_row(LV_SYMBOL_CHARGE, "FTP ramp test", ramp->info, ramp, open_ramp_test, NULL);
     wo_row(LV_SYMBOL_SHUFFLE, "Zone ride", "HR zone, power or average: you choose", NULL, open_adapt, NULL);
     for (int i = 0; i < n; i++) {
-        if (is_plan(strrchr(s_paths[i], '/') + 1)) {  // the next one is above, the others hidden
+        if (is_plan(strrchr(s_files[i].path, '/') + 1)) {  // the next one is above, the others hidden
             if (!shown[i]) {
                 memset(&s_items[i], 0, sizeof(s_items[i]));  // not read: nothing for the cache
             }
             continue;
         }
-        load_item(&s_items[i], s_paths[i]);
+        load_item(&s_items[i], &s_files[i]);
         char name[64];
-        snprintf(name, sizeof(name), "%s", strrchr(s_paths[i], '/') + 1);
+        snprintf(name, sizeof(name), "%s", strrchr(s_files[i].path, '/') + 1);
         bool route = is_route(name);
         name[strlen(name) - (route ? 6 : 4)] = 0;  // without ".zwo" / ".route"
         for (char *c = name; *c; c++) {
             *c = *c == '_' ? ' ' : *c;
         }
-        wo_row(route ? LV_SYMBOL_GPS : LV_SYMBOL_PLAY, name, s_items[i].info, &s_items[i], on_workout, s_paths[i]);
+        wo_row(route ? LV_SYMBOL_GPS : LV_SYMBOL_PLAY, name, s_items[i].info, &s_items[i], on_workout, s_files[i].path);
     }
     memcpy(s_cache, s_items, (size_t)n * sizeof(s_items[0]));
     s_n_cache = n;
-    if (n == 0) {
+    if (!read) {
+        lv_label_set_text(wo_msg, LV_SYMBOL_WARNING " The SD card can't be read");
+    } else if (n == 0) {
         lv_label_set_text(wo_msg, "No workouts or routes in /workouts on the SD card yet");
+    } else if (scan.more) {
+        lv_label_set_text_fmt(wo_msg, "%d more files on the SD card. The list shows %d.", scan.more, MAX_LIST);
     }
     go(scr_workouts);
 }
@@ -1809,16 +1894,20 @@ static void update_wifi(void)
 {
     char buf[160];
     web_status(buf, sizeof(buf));
-    lv_label_set_text(wifi_status, buf);
+    set_text(wifi_status, buf);
     bool on = web_running();
-    lv_label_set_text(wifi_btn_label, on ? LV_SYMBOL_CLOSE " Turn off" : LV_SYMBOL_WIFI " Turn on");
-    if (on) {
-        lv_obj_remove_style(wifi_btn, &st_primary, 0);
-    } else {
-        primary(wifi_btn);
+    set_text(wifi_btn_label, on ? LV_SYMBOL_CLOSE " Turn off" : LV_SYMBOL_WIFI " Turn on");
+    static int shown = -1;  // the button's look; on every tick it would be redrawn
+    if (shown != on) {
+        shown = on;
+        if (on) {
+            lv_obj_remove_style(wifi_btn, &st_primary, 0);
+        } else {
+            primary(wifi_btn);
+        }
     }
     show(wifi_ota_btn, on);
-    lv_label_set_text(wifi_ota_label, web_ota_allowed() ? LV_SYMBOL_OK " Update allowed (5 min)"
+    set_text(wifi_ota_label, web_ota_allowed() ? LV_SYMBOL_OK " Update allowed (5 min)"
                                                         : LV_SYMBOL_DOWNLOAD " Allow firmware update");
 }
 
@@ -1858,7 +1947,7 @@ static void on_allow_ota(lv_event_t *e)
 static void on_wifi_toggle(lv_event_t *e)
 {
     if (web_running()) {
-        web_stop();
+        app_web_stop();
     } else {
         app_web_start();
     }
@@ -1924,6 +2013,8 @@ static void build_ride(void)
     r_target = muted(r_power_card, &lv_font_montserrat_20, "");
     lv_obj_set_style_pad_ver(r_power_card, 6, 0);
     lv_obj_set_style_pad_row(r_power_card, 2, 0);
+    lv_obj_set_style_border_width(r_power_card, 0, 0);
+    lv_obj_set_style_border_color(r_power_card, rgb(C_WARN), 0);
     lv_obj_set_style_bg_opa(r_power_card, LV_OPA_TRANSP, 0);  // the hero number stands on the black ground
 
     lv_obj_t *mid = row(scr_ride);
@@ -1975,16 +2066,21 @@ static void update_ride(const ride_view_t *v)
 {
     char t[16];
     fmt_time(t, sizeof(t), v->timer_s);
-    lv_label_set_text(r_time, t);
+    set_text(r_time, t);
 
     bool erg = v->mode == MODE_ERG;
     bool paused = v->state == RIDE_PAUSED;
     bool in_workout = v->has_workout && !v->wo_done;
     show(r_profile, in_workout || v->route);
+    int width = lv_obj_get_content_width(r_profile);
     if (v->route) {
         const route_t *rt = app_route();
-        if (rt && (s_ride_prof.route != rt || s_ride_prof.pos_m != (int32_t)v->route_dist_m)) {
-            s_ride_prof = (profile_t){.route = rt, .pos_m = (int32_t)v->route_dist_m};
+        int32_t pos = (int32_t)v->route_dist_m;
+        if (rt && s_ride_prof.route != rt) {
+            s_ride_prof = route_profile(rt, pos);
+            lv_obj_invalidate(r_profile);
+        } else if (rt && marker_x(pos, route_length_m(rt), width) != marker_x(s_ride_prof.pos_m, route_length_m(rt), width)) {
+            s_ride_prof.pos_m = pos;
             lv_obj_invalidate(r_profile);
         }
     } else if (in_workout) {
@@ -1993,59 +2089,60 @@ static void update_ride(const ride_view_t *v)
         int32_t pos = v->seg_idx < w->n ? (int32_t)(workout_seg_start(w, v->seg_idx) + w->seg[v->seg_idx].dur_s -
                                                     v->seg_left_s)
                                         : -1;
-        if (s_ride_prof.w != w || s_ride_prof.pos_s != pos) {
+        if (s_ride_prof.w != w || marker_x(pos, w->total_s, width) != marker_x(s_ride_prof.pos_s, w->total_s, width)) {
             s_ride_prof = (profile_t){.w = w, .pos_s = pos};
             lv_obj_invalidate(r_profile);
         }
     }
     if (in_workout && v->ramp_step) {
-        lv_label_set_text_fmt(r_info, "FTP test  -  step %u", v->ramp_step);
+        set_textf(r_info, "FTP test  -  step %u", v->ramp_step);
     } else if (in_workout) {
         char left[16];
         fmt_time(left, sizeof(left), v->seg_left_s);
-        lv_label_set_text_fmt(r_info, "Interval %d/%d  %s", v->seg_idx + 1, v->seg_count, left);
+        set_textf(r_info, "Interval %d/%d  %s", v->seg_idx + 1, v->seg_count, left);
     } else if (v->route && !v->route_done) {
         uint32_t left = v->route_len_m > v->route_dist_m ? v->route_len_m - v->route_dist_m : 0;
-        lv_label_set_text_fmt(r_info, "Gear %u/%u  -  %lu.%lu km to go", v->gear, v->gears, (unsigned long)(left / 1000),
+        set_textf(r_info, "Gear %u/%u  -  %lu.%lu km to go", v->gear, v->gears, (unsigned long)(left / 1000),
                               (unsigned long)(left % 1000 / 100));
     } else if (v->route) {
-        lv_label_set_text_fmt(r_info, "Gear %u/%u  -  route done", v->gear, v->gears);
+        set_textf(r_info, "Gear %u/%u  -  route done", v->gear, v->gears);
     } else if (v->free_erg) {
-        lv_label_set_text(r_info, "Free ride  -  shift: +/- 10 W");
+        set_text(r_info, "Free ride  -  shift: +/- 10 W");
     } else {
-        lv_label_set_text_fmt(r_info, "Gear %u/%u", v->gear, v->gears);
+        set_textf(r_info, "Gear %u/%u", v->gear, v->gears);
     }
 
     // Paused: orange frame and caption, so it's obvious from the saddle
     if (v->auto_paused) {
-        lv_label_set_text(r_power_cap, "PAUSED  -  PEDAL TO RESUME");
+        set_text(r_power_cap, "PAUSED  -  PEDAL TO RESUME");
     } else if (paused) {
-        lv_label_set_text(r_power_cap, "PAUSED");
+        set_text(r_power_cap, "PAUSED");
     } else if (v->zone >= 0) {
         // Zone of the shown power and the time spent in it this ride
         char z[16];
         fmt_time(z, sizeof(z), v->zone_s);
-        lv_label_set_text_fmt(r_power_cap, "POWER  -  Z%d  %s", v->zone + 1, z);
+        set_textf(r_power_cap, "POWER  -  Z%d  %s", v->zone + 1, z);
     } else {
-        lv_label_set_text(r_power_cap, "POWER");
+        set_text(r_power_cap, "POWER");
     }
-    lv_obj_set_style_text_color(r_power_cap, rgb(paused ? C_WARN : C_POWER), 0);
-    lv_obj_set_style_text_color(lv_obj_get_child(lv_obj_get_parent(r_power_cap), 0), rgb(paused ? C_WARN : C_POWER), 0);
-    lv_obj_set_style_border_width(r_power_card, paused ? 3 : 0, 0);
-    lv_obj_set_style_border_color(r_power_card, rgb(C_WARN), 0);
+    set_color(r_power_cap, paused ? C_WARN : C_POWER);
+    set_color(lv_obj_get_child(lv_obj_get_parent(r_power_cap), 0), paused ? C_WARN : C_POWER);
+    if (lv_obj_get_style_border_width(r_power_card, 0) != (paused ? 3 : 0)) {
+        lv_obj_set_style_border_width(r_power_card, paused ? 3 : 0, 0);
+    }
 
     // ERG: the number turns green when within 5 % (at least 5 W) of the target
     uint32_t color = C_TEXT;
     if (v->power_w >= 0) {
-        lv_label_set_text_fmt(r_power, "%d", v->power_w);
+        set_textf(r_power, "%d", v->power_w);
         int tol = v->target_w / 20 > 5 ? v->target_w / 20 : 5;
         if (erg && !paused && v->target_w > 0 && abs(v->power_w - v->target_w) <= tol) {
             color = C_OK;
         }
     } else {
-        lv_label_set_text(r_power, "-");
+        set_text(r_power, "-");
     }
-    lv_obj_set_style_text_color(r_power, rgb(color), 0);
+    set_color(r_power, color);
 
     if (erg && v->adaptive) {
         // Adaptive: the steered target and the goals
@@ -2060,54 +2157,54 @@ static void update_ride(const ride_view_t *v)
             size_t n = strlen(goals);
             snprintf(goals + n, sizeof(goals) - n, "  -  HR %u-%u", v->hr_lo, v->hr_hi);
         }
-        lv_label_set_text_fmt(r_target, "Target %d W%s", v->target_w, goals);
+        set_textf(r_target, "Target %d W%s", v->target_w, goals);
     } else if (erg && v->free_erg) {
-        lv_label_set_text_fmt(r_target, "Target %d W", v->target_w);
+        set_textf(r_target, "Target %d W", v->target_w);
     } else if (erg && v->ramp_step) {
-        lv_label_set_text_fmt(r_target, "Target %d W  -  hold it as long as you can", v->target_w);
+        set_textf(r_target, "Target %d W  -  hold it as long as you can", v->target_w);
     } else if (erg) {
         if (v->cadence_target) {
-            lv_label_set_text_fmt(r_target, "Target %d W  -  %u %%  -  %u rpm", v->target_w, v->intensity,
+            set_textf(r_target, "Target %d W  -  %u %%  -  %u rpm", v->target_w, v->intensity,
                                   v->cadence_target);
         } else {
-            lv_label_set_text_fmt(r_target, "Target %d W  -  %u %%", v->target_w, v->intensity);
+            set_textf(r_target, "Target %d W  -  %u %%", v->target_w, v->intensity);
         }
     } else if (v->race) {
         // Racing the best earlier ride on this route: the gap instead of the sent grade
         char gap[40];
         race_text(gap, sizeof(gap), v);
-        lv_label_set_text_fmt(r_target, "Road %s%d.%d %%  -  %s", v->base_grade < 0 ? "-" : "+", abs(v->base_grade) / 100,
+        set_textf(r_target, "Road %s%d.%d %%  -  %s", v->base_grade < 0 ? "-" : "+", abs(v->base_grade) / 100,
                               abs(v->base_grade % 100) / 10, gap);
     } else {
-        lv_label_set_text_fmt(r_target, "Road %+d.%d %%  -  sent %+d.%02d %%", v->base_grade / 100,
+        set_textf(r_target, "Road %+d.%d %%  -  sent %+d.%02d %%", v->base_grade / 100,
                               abs(v->base_grade % 100) / 10, v->grade / 100, abs(v->grade % 100));
     }
-    lv_obj_set_style_text_color(r_target, rgb(!v->race || erg ? C_MUTED : v->race_gap_s >= 0 ? C_OK : C_WARN), 0);
+    set_color(r_target, !v->race || erg ? C_MUTED : v->race_gap_s >= 0 ? C_OK : C_WARN);
 
     if (v->cadence_rpm10 >= 0) {
-        lv_label_set_text_fmt(r_cad, "%d", (v->cadence_rpm10 + 5) / 10);
+        set_textf(r_cad, "%d", (v->cadence_rpm10 + 5) / 10);
     } else {
-        lv_label_set_text(r_cad, "-");
+        set_text(r_cad, "-");
     }
     if (v->hr_bpm > 0) {
-        lv_label_set_text_fmt(r_hr, "%d", v->hr_bpm);
+        set_textf(r_hr, "%d", v->hr_bpm);
     } else {
-        lv_label_set_text(r_hr, "-");
+        set_text(r_hr, "-");
     }
     // HR zone (% of the rider's max HR)
     if (v->hr_zone >= 0) {
-        lv_label_set_text_fmt(r_hr_cap, "HR  -  Z%d", v->hr_zone + 1);
+        set_textf(r_hr_cap, "HR  -  Z%d", v->hr_zone + 1);
     } else {
-        lv_label_set_text(r_hr_cap, "HEART RATE");
+        set_text(r_hr_cap, "HEART RATE");
     }
     // Adaptive goals: green in range, orange outside
     bool hr_goal = v->adaptive && v->hr_hi && v->hr_bpm > 0, cad_goal = v->adaptive && v->cad_hi && v->cadence_rpm10 > 0;
-    lv_obj_set_style_text_color(r_hr, rgb(!hr_goal ? C_TEXT : v->hr_cue ? C_WARN : C_OK), 0);
-    lv_obj_set_style_text_color(r_cad, rgb(!cad_goal ? C_TEXT : v->cad_cue ? C_WARN : C_OK), 0);
+    set_color(r_hr, !hr_goal ? C_TEXT : v->hr_cue ? C_WARN : C_OK);
+    set_color(r_cad, !cad_goal ? C_TEXT : v->cad_cue ? C_WARN : C_OK);
     if (v->speed_kmh100 >= 0) {
-        lv_label_set_text_fmt(r_speed, "%ld.%ld", (long)(v->speed_kmh100 / 100), (long)(v->speed_kmh100 % 100 / 10));
+        set_textf(r_speed, "%ld.%ld", (long)(v->speed_kmh100 / 100), (long)(v->speed_kmh100 % 100 / 10));
     } else {
-        lv_label_set_text(r_speed, "-");
+        set_text(r_speed, "-");
     }
     const ride_last_block_t *b = &v->last_blk;
     if (b->kind != BLOCK_NONE) {
@@ -2117,17 +2214,17 @@ static void update_ride(const ride_view_t *v)
         if (b->avg_hr > 0) {
             snprintf(hr, sizeof(hr), "    %d bpm", b->avg_hr);
         }
-        lv_label_set_text_fmt(r_stats, "%s %u done:  %s    %d W avg%s", b->kind == BLOCK_LAP ? "Lap" : "Interval",
+        set_textf(r_stats, "%s %u done:  %s    %d W avg%s", b->kind == BLOCK_LAP ? "Lap" : "Interval",
                               b->no, dur, b->avg_w, hr);
     } else {
-        lv_label_set_text_fmt(r_stats, "%lu.%lu km    Avg %d W    NP %d W    %lu kJ    Lap %u",
+        set_textf(r_stats, "%lu.%lu km    Avg %d W    NP %d W    %lu kJ    Lap %u",
                               (unsigned long)(v->sum.distance_m / 1000),
                               (unsigned long)(v->sum.distance_m % 1000 / 100), v->sum.avg_w, v->sum.np_w,
                               (unsigned long)v->sum.kj, v->lap + 1);
     }
-    lv_obj_set_style_text_color(r_stats, rgb(b->kind != BLOCK_NONE ? C_TEXT : C_MUTED), 0);
+    set_color(r_stats, b->kind != BLOCK_NONE ? C_TEXT : C_MUTED);
 
-    lv_label_set_text(r_pause_label, paused ? LV_SYMBOL_PLAY " Resume" : LV_SYMBOL_PAUSE " Pause");
+    set_text(r_pause_label, paused ? LV_SYMBOL_PLAY " Resume" : LV_SYMBOL_PAUSE " Pause");
     show(r_grade_minus, !erg && !v->route);  // a route sets the grade itself
     show(r_grade_plus, !erg && !v->route);
     show(r_skip, v->has_workout && !v->wo_done);
@@ -2183,36 +2280,36 @@ static void update_summary(const ride_view_t *v, const app_status_t *st)
     const metrics_summary_t *m = &v->sum;
     char t[16];
     fmt_time(t, sizeof(t), m->duration_s);
-    lv_label_set_text(sum_val[0], t);
-    lv_label_set_text_fmt(sum_val[1], "%lu.%lu km", (unsigned long)(m->distance_m / 1000),
+    set_text(sum_val[0], t);
+    set_textf(sum_val[1], "%lu.%lu km", (unsigned long)(m->distance_m / 1000),
                           (unsigned long)(m->distance_m % 1000 / 100));
-    lv_label_set_text_fmt(sum_val[2], "%lu kJ", (unsigned long)m->kj);
-    lv_label_set_text_fmt(sum_val[3], "%d W", m->avg_w);
-    lv_label_set_text_fmt(sum_val[4], "%d W", m->np_w);
-    lv_label_set_text_fmt(sum_val[5], "%d W", m->max_w);
-    lv_label_set_text_fmt(sum_val[6], "%u.%u", m->tss10 / 10, m->tss10 % 10);
-    lv_label_set_text_fmt(sum_val[7], "%u.%02u", m->if_1000 / 1000, m->if_1000 % 1000 / 10);
+    set_textf(sum_val[2], "%lu kJ", (unsigned long)m->kj);
+    set_textf(sum_val[3], "%d W", m->avg_w);
+    set_textf(sum_val[4], "%d W", m->np_w);
+    set_textf(sum_val[5], "%d W", m->max_w);
+    set_textf(sum_val[6], "%u.%u", m->tss10 / 10, m->tss10 % 10);
+    set_textf(sum_val[7], "%u.%02u", m->if_1000 / 1000, m->if_1000 % 1000 / 10);
     if (m->avg_hr > 0) {
-        lv_label_set_text_fmt(sum_val[8], "%d", m->avg_hr);
+        set_textf(sum_val[8], "%d", m->avg_hr);
     } else {
-        lv_label_set_text(sum_val[8], "-");
+        set_text(sum_val[8], "-");
     }
 
-    lv_label_set_text(sum_saved, st->saving ? "Saving..." : st->saved ? LV_SYMBOL_OK " Saved" : LV_SYMBOL_WARNING " Not saved");
-    lv_obj_set_style_text_color(sum_saved, rgb(st->saving ? C_MUTED : st->saved ? C_OK : C_DANGER), 0);
+    set_text(sum_saved, st->saving ? "Saving..." : st->saved ? LV_SYMBOL_OK " Saved" : LV_SYMBOL_WARNING " Not saved");
+    set_color(sum_saved, st->saving ? C_MUTED : st->saved ? C_OK : C_DANGER);
     if (!st->saving && !st->saved) {
-        lv_label_set_text(sum_note, "Shorter than 1 min, or SD card problem.");
+        set_text(sum_note, "Shorter than 1 min, or SD card problem.");
     } else if (st->ftp_test && st->ftp_test_w) {
-        lv_label_set_text_fmt(sum_note, "FTP test: best minute %d W, your FTP is now %u W.", st->ftp_test_60s_w,
+        set_textf(sum_note, "FTP test: best minute %d W, your FTP is now %u W.", st->ftp_test_60s_w,
                               st->ftp_test_w);
     } else if (st->ftp_test) {
-        lv_label_set_text(sum_note, st->saving ? "" : "FTP test: under 2 min of the ramp, no result.");
+        set_text(sum_note, st->saving ? "" : "FTP test: under 2 min of the ramp, no result.");
     } else if (v->race && v->route_done) {
         char gap[40];
         race_text(gap, sizeof(gap), v);
-        lv_label_set_text_fmt(sum_note, "Route: %s%s", gap, v->race_gap_s > 0 ? ". New best!" : ".");
+        set_textf(sum_note, "Route: %s%s", gap, v->race_gap_s > 0 ? ". New best!" : ".");
     } else if (v->route_done) {
-        lv_label_set_text(sum_note, "Route done. Next time you race this ride.");
+        set_text(sum_note, "Route done. Next time you race this ride.");
     }
     show(sum_note, !st->saving && (!st->saved || st->ftp_test || v->route_done));
 
@@ -2223,16 +2320,16 @@ static void update_summary(const ride_view_t *v, const app_status_t *st)
     bool ftp = st->ftp_suggest_w > 0 || st->ftp_prev_w > 0, hr = st->max_hr_suggest > 0;
     show(sum_ftp_btn, ftp);
     if (st->ftp_prev_w) {
-        lv_label_set_text_fmt(sum_ftp_label, hr ? LV_SYMBOL_LOOP " FTP %u W" : LV_SYMBOL_LOOP " Keep old FTP %u W",
+        set_textf(sum_ftp_label, hr ? LV_SYMBOL_LOOP " FTP %u W" : LV_SYMBOL_LOOP " Keep old FTP %u W",
                               st->ftp_prev_w);
     } else {
-        lv_label_set_text_fmt(sum_ftp_label, hr ? "%s FTP %u W" : "%s Set FTP to %u W",
+        set_textf(sum_ftp_label, hr ? "%s FTP %u W" : "%s Set FTP to %u W",
                               st->ftp_suggest_w > settings_user(&s)->ftp_w ? LV_SYMBOL_UP : LV_SYMBOL_DOWN,
                               st->ftp_suggest_w);
     }
     // This ride's 10 s HR peak beat the max HR the HR zones use: offer it, never apply it silently
     show(sum_hr_btn, hr);
-    lv_label_set_text_fmt(sum_hr_label, ftp ? LV_SYMBOL_UP " Max HR %u" : LV_SYMBOL_UP " Set max HR to %u bpm",
+    set_textf(sum_hr_label, ftp ? LV_SYMBOL_UP " Max HR %u" : LV_SYMBOL_UP " Set max HR to %u bpm",
                           st->max_hr_suggest);
 }
 
@@ -2409,11 +2506,11 @@ static void show_bytes(lv_obj_t *bar, lv_obj_t *text, uint32_t done, uint32_t to
     done = done < total ? done : total;
     lv_bar_set_value(bar, total ? (int32_t)((uint64_t)done * 1000 / total) : 0, LV_ANIM_OFF);
     if (total >= 1024 * 1024) {
-        lv_label_set_text_fmt(text, "%lu.%lu of %lu.%lu MB", (unsigned long)(done >> 20),
+        set_textf(text, "%lu.%lu of %lu.%lu MB", (unsigned long)(done >> 20),
                               (unsigned long)((done & 0xFFFFF) * 10 >> 20), (unsigned long)(total >> 20),
                               (unsigned long)((total & 0xFFFFF) * 10 >> 20));
     } else {
-        lv_label_set_text_fmt(text, "%lu of %lu KB", (unsigned long)(done >> 10), (unsigned long)((total + 1023) >> 10));
+        set_textf(text, "%lu of %lu KB", (unsigned long)(done >> 10), (unsigned long)((total + 1023) >> 10));
     }
 }
 
@@ -2471,28 +2568,27 @@ static void update_update(const app_status_t *st)
     }
     bool fw = u.kind == WEB_UPD_FIRMWARE;
     show_bytes(upd_bar, upd_text, u.done, u.total);
-    lv_obj_set_style_bg_color(upd_bar, rgb(u.state == WEB_UPD_FAILED ? C_DANGER : u.state == WEB_UPD_DONE ? C_OK : C_TEXT),
-                              LV_PART_INDICATOR);
+    set_bg(upd_bar, u.state == WEB_UPD_FAILED ? C_DANGER : u.state == WEB_UPD_DONE ? C_OK : C_TEXT, LV_PART_INDICATOR);
     if (u.state == WEB_UPD_RUNNING) {
-        lv_label_set_text(upd_title, fw ? "Receiving firmware" : "Updating the web app");
+        set_text(upd_title, fw ? "Receiving firmware" : "Updating the web app");
         if (fw) {
-            lv_label_set_text(upd_msg, "Keep the device powered. It restarts when the update is in.");
+            set_text(upd_msg, "Keep the device powered. It restarts when the update is in.");
         } else {
-            lv_label_set_text_fmt(upd_msg, "Receiving file %u.", (unsigned)u.files + 1);
+            set_textf(upd_msg, "Receiving file %u.", (unsigned)u.files + 1);
         }
     } else if (u.state == WEB_UPD_DONE) {
-        lv_label_set_text(upd_title, fw ? LV_SYMBOL_OK " Firmware installed" : LV_SYMBOL_OK " Web app updated");
+        set_text(upd_title, fw ? LV_SYMBOL_OK " Firmware installed" : LV_SYMBOL_OK " Web app updated");
         if (fw) {
-            lv_label_set_text(upd_msg, "Restarting now. If the new firmware doesn't start, the old one comes back.");
+            set_text(upd_msg, "Restarting now. If the new firmware doesn't start, the old one comes back.");
         } else {
-            lv_label_set_text_fmt(upd_msg, "%u file%s saved.", (unsigned)u.files, u.files == 1 ? "" : "s");
+            set_textf(upd_msg, "%u file%s saved.", (unsigned)u.files, u.files == 1 ? "" : "s");
         }
     } else {
         if (u.err[0] >= 'a' && u.err[0] <= 'z') {
             u.err[0] = (char)(u.err[0] - 'a' + 'A');
         }
-        lv_label_set_text(upd_title, fw ? LV_SYMBOL_WARNING " Firmware not installed" : LV_SYMBOL_WARNING " Upload failed");
-        lv_label_set_text_fmt(upd_msg, "%s. %s", u.err,
+        set_text(upd_title, fw ? LV_SYMBOL_WARNING " Firmware not installed" : LV_SYMBOL_WARNING " Upload failed");
+        set_textf(upd_msg, "%s. %s", u.err,
                               fw ? "The device keeps its firmware. Tap Allow firmware update and try again."
                                  : "Try again.");
     }
@@ -2516,6 +2612,9 @@ static void refresh(lv_timer_t *t)
         want = active == scr_workouts ? scr_workouts : scr_home;
     }
     if (want != active) {
+        if (want == scr_ride) {
+            s_ride_prof = (profile_t){0};  // another ride may use the same workout or route buffer
+        }
         go(want);
     }
 
