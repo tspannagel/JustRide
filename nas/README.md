@@ -16,6 +16,9 @@ What stays on the head unit:
 If a plan was changed on both sides, the NAS copy wins and the head unit's copy is kept in
 `data/conflicts/`.
 
+Files that disappear from the head unit (a ride with a corrected date, a past plan workout, but also
+another SD card) leave the mirror too. The NAS keeps them for 30 days in `data/trash/<date>/`.
+
 ## Setup
 
 1. **Give the head unit a fixed address.** In your router, add a DHCP reservation for the

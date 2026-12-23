@@ -266,6 +266,95 @@ class NasTest(unittest.TestCase):
         self.assertIsNone(self.info()['last_error'])
         self.assertIn('New one.zwo', {w['name'] for w in json.loads(self.req('GET', '/api/workouts')[1])})
 
+    def test_empty_listing_keeps_the_files(self):
+        """A listing without the rides (another SD card, a card error) must not cost the only other copy."""
+        rides = self.sync.store.files('rides')
+        self.assertGreater(len(rides), 3)
+        os.rename(self.dev.path('rides'), self.dev.path('elsewhere'))
+        os.mkdir(self.dev.path('rides'))
+        self.sync.run_once()
+        self.assertEqual(self.sync.store.files('rides'), [])
+        trash = os.path.join(self.tmp, 'data', 'trash')
+        day = os.path.join(trash, os.listdir(trash)[0])
+        for rel in rides:
+            self.assertTrue(os.path.isfile(os.path.join(day, rel)), rel)
+        os.rename(day, os.path.join(trash, '2020-01-01'))
+        self.sync.run_once()
+        self.assertEqual(os.listdir(trash), [])
+
+    def test_failed_listing_changes_nothing(self):
+        before = self.sync.store.files('rides')
+        orig = self.sync.dev.request
+        self.sync.dev.request = lambda m, p, *a, **kw: (
+            (500, b"SD card can't be read") if p == '/api/rides' else orig(m, p, *a, **kw))
+        self.sync.run_once()
+        self.assertEqual(self.sync.store.files('rides'), before)
+
+    def test_short_file_is_not_kept(self):
+        rel = next(r for r in self.sync.store.files('rides') if '_' in r)
+        whole = self.sync.store.read(rel)
+        self.sync.store.state['meta'].pop(rel)
+        orig = self.sync.dev.request
+        self.sync.dev.request = lambda m, p, *a, **kw: (
+            (200, whole[:100]) if p == '/' + rel else orig(m, p, *a, **kw))
+        with unittest.mock.patch('builtins.print'):
+            self.sync.run_once()
+        self.assertEqual(self.sync.store.read(rel), whole)
+        self.sync.dev.request = orig
+        self.sync.run_once()
+        self.assertIn(rel, self.sync.store.state['meta'])
+
+    def test_reads_dont_wait_for_the_device(self):
+        """Neither for a sync round nor for a write on its way to the device."""
+        entered, go = threading.Event(), threading.Event()
+        orig = self.sync.dev.request
+
+        def slow(method, path, *a, **kw):
+            if method == 'POST' or path == '/api/info':
+                entered.set()
+                go.wait(10)
+            return orig(method, path, *a, **kw)
+        self.sync.dev.request = slow
+        try:
+            with unittest.mock.patch.object(nas, 'FRESH_S', -1):
+                self.assertEqual(self.req('GET', '/api/users')[0], 200)
+            self.assertFalse(entered.is_set())
+            self.assertTrue(self.sync.wake.is_set())  # the sync thread does it
+            answers = []
+            for path, body in (('/workouts/Slow.zwo', ZWO), ('/api/users', b'{"action":"select","id":"u2"}')):
+                entered.clear()
+                go.clear()
+                t = threading.Thread(target=lambda p=path, b=body: answers.append(self.req('POST', p, b)[0]))
+                t.start()
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.req('GET', '/api/workouts')[0], 200)
+                self.assertEqual(self.req('GET', '/api/users')[0], 200)
+                self.assertEqual(answers, answers[:0] if path.startswith('/w') else [200])
+                go.set()
+                t.join()
+            self.assertEqual(answers, [200, 200])
+        finally:
+            go.set()
+
+    def test_write_during_a_round_is_not_undone(self):
+        """The round's listing is older than a write made while it runs."""
+        orig = self.sync.dev.request
+
+        def request(method, path, *a, **kw):
+            out = orig(method, path, *a, **kw)
+            if method == 'GET' and path == '/api/workouts':
+                self.assertEqual(self.req('POST', '/workouts/Meanwhile.zwo', ZWO)[0], 200)
+                self.assertEqual(self.req('DELETE', '/workouts/endurance_60.zwo')[0], 200)
+            return out
+        self.sync.dev.request = request
+        self.sync.run_once()
+        self.sync.dev.request = orig
+        for _ in range(2):
+            names = {w['name'] for w in json.loads(self.req('GET', '/api/workouts')[1])}
+            self.assertIn('Meanwhile.zwo', names)
+            self.assertNotIn('endurance_60.zwo', names)
+            self.sync.run_once()
+
     # ---- offline ----------------------------------------------------------------------------
 
     def test_offline_reads_and_queued_writes(self):
