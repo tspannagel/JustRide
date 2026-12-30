@@ -50,6 +50,8 @@ void app_ramp_test(workout_t *w);
 bool app_read_route(const char *path, route_t *r);
 // Start a route ride from a parsed route (copied). Only while idle.
 bool app_start_route_mem(const route_t *r);
+// Metres the active rider has covered on a tour so far (reads summary.csv)
+uint32_t app_tour_m(const char *route_name, const char *tour_start);
 // The route of the current ride (NULL if none). Only changes while idle.
 const route_t *app_route(void);
 // The workout of the current ride. Only changes while idle, so the UI may read

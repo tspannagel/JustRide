@@ -42,6 +42,19 @@ static void test_parse(void)
     CHECK_EQ(r.name[0], ' ');  // control characters replaced
 }
 
+static void test_tour(void)
+{
+    CHECK(parse("JustRide route 1\nname=A - B\nstep_m=100\ntour=2026-12-30T17:02:00Z\ngeo=52.51704,13.38886\n"
+                "geo=-52.5,-13.4\n0\n10\n"));
+    CHECK(strcmp(r.tour, "2026-12-30T17:02:00Z") == 0);
+    CHECK_EQ(r.n, 2);
+    CHECK(parse("JustRide route 1\nstep_m=10\n0\n0\n"));
+    CHECK_EQ(r.tour[0], 0);
+    CHECK(!parse("JustRide route 1\nstep_m=10\ntour=\n0\n0\n"));
+    CHECK(!parse("JustRide route 1\nstep_m=10\ntour=2026-12-30\n0\n0\n"));
+    CHECK(!parse("JustRide route 1\nstep_m=10\ntour=2026-12-30T17:02:00Zx\n0\n0\n"));
+}
+
 static void test_too_many_points(void)
 {
     static char text[(ROUTE_MAX_PTS + 10) * 3];
@@ -101,6 +114,7 @@ static void test_spike_is_clamped(void)
 int main(void)
 {
     test_parse();
+    test_tour();
     test_too_many_points();
     test_grade_and_info();
     test_spike_is_clamped();

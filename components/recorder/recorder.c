@@ -455,3 +455,22 @@ bool recorder_find_ghost(const char *user_id, const char *route_name, uint32_t l
     ESP_LOGI(TAG, "racing %s (%ld s for %lu m)", top[best].id, (long)best_s, (unsigned long)len_m);
     return true;
 }
+
+uint32_t recorder_tour_m(const char *user_id, const char *route_name, const char *tour_start)
+{
+    char p[96], line[256];
+    snprintf(p, sizeof(p), RIDES_DIR "/%s/summary.csv", user_id);
+    FILE *f = fopen(p, "r");
+    if (!f) {
+        return 0;
+    }
+    uint64_t m = 0;
+    ghost_summary_t row;
+    while (fgets(line, sizeof(line), f)) {
+        if (ghost_summary_row(line, &row)) {
+            m += tour_ride_m(&row, route_name, tour_start);
+        }
+    }
+    fclose(f);
+    return m < UINT32_MAX ? (uint32_t)m : UINT32_MAX;
+}

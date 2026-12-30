@@ -1,12 +1,18 @@
 // A route to ride in SIM mode: an elevation profile at fixed distance steps,
-// written by the web app from a GPX file (/workouts/<name>.route). Pure C.
+// written by the web app from a GPX file or its map (/workouts/<name>.route). Pure C.
 //
 // File format (text, one item per line):
 //   JustRide route 1
 //   name=<name>
 //   step_m=<5..100>
+//   tour=<YYYY-MM-DDTHH:MM:SSZ>   (optional: ridden in stages, see below)
+//   geo=<lat>,<lon>               (optional, any number: the track for the web app's map; ignored here)
 //   <elevation in cm>      (one per step, from 0 m)
 //   ...
+//
+// A tour is ridden in stages of any length: a ride starts where the rider's earlier rides
+// on it ended. Nothing extra is stored: the distance so far is the sum of the rider's rides
+// in summary.csv with the route's name since the tour's start time (ghost.h, tour_ride_m).
 //
 // The file is untrusted: values are range-checked, and the gradient is taken over
 // ROUTE_GRADE_WINDOW_M (noise or a single bad point can't make a wall) and clamped.
@@ -16,7 +22,7 @@
 #include <stdint.h>
 
 #define ROUTE_NAME_LEN 48
-#define ROUTE_MAX_PTS 20000         // 200 km at 10 m
+#define ROUTE_MAX_PTS 20000         // 200 km at 10 m, 2000 km at 100 m
 #define ROUTE_MAX_BYTES (256 * 1024)
 #define ROUTE_STEP_MIN_M 5
 #define ROUTE_STEP_MAX_M 100
@@ -24,9 +30,11 @@
 #define ROUTE_ELE_MAX_CM 900000     // 9000 m
 #define ROUTE_GRADE_WINDOW_M 100
 #define ROUTE_GRADE_MAX 2500        // 0.01 %; the ride clamps further (vshift)
+#define ROUTE_TOUR_LEN 21           // "2026-12-30T17:02:00Z"
 
 typedef struct {
     char name[ROUTE_NAME_LEN];
+    char tour[ROUTE_TOUR_LEN];      // start time of a tour (UTC, as in summary.csv), "" for a plain route
     uint16_t step_m;
     uint32_t n;                     // points; length = (n - 1) * step_m
     int32_t ele_cm[ROUTE_MAX_PTS];

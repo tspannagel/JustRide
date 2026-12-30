@@ -79,14 +79,14 @@ static ride_config_t ride_cfg(void)
 static void apply_settings(void);
 
 // Called with the lock held, after web_stop() (Wi-Fi off while riding: RGB drift, no OTA mid-ride)
-static void start_ride(const workout_t *wo, const route_t *route)
+static void start_ride(const workout_t *wo, const route_t *route, uint32_t from_m)
 {
     if (s_ride.state != RIDE_IDLE) {
         return;
     }
     s_ride.cfg = ride_cfg();  // ride_start re-validates it and keeps live sensor values
     if (route) {
-        ride_start_route(&s_ride, route, now_ms(), utc_now());
+        ride_start_route(&s_ride, route, from_m, now_ms(), utc_now());
     } else {
         ride_start(&s_ride, wo, now_ms(), utc_now());
     }
@@ -251,23 +251,26 @@ static void task(void *arg)
         if (start && !wait) {
             s_start_wait_ms = 0;
             web_stop();  // waits for running web requests, which may need the lock
-            // A route: race the best earlier ride on it. Read from the SD card without
-            // the lock (a few CSV files), so the UI keeps running.
-            char user[sizeof(s_settings.users[0].id)] = "", route[ROUTE_NAME_LEN] = "";
+            // A route: race the best earlier ride on it; a tour: go on where the last ride
+            // ended. Read from the SD card without the lock (a few CSV files), so the UI
+            // keeps running.
+            char user[sizeof(s_settings.users[0].id)] = "", route[ROUTE_NAME_LEN] = "", tour[ROUTE_TOUR_LEN] = "";
             uint32_t len_m = 0;
             lock();
             if (s_start_route) {
                 snprintf(user, sizeof(user), "%s", settings_user(&s_settings)->id);
                 snprintf(route, sizeof(route), "%s", s_start_route->name);
+                snprintf(tour, sizeof(tour), "%s", s_start_route->tour);
                 len_m = route_length_m(s_start_route);
             }
             unlock();
-            bool race = len_m && recorder_find_ghost(user, route, len_m, &s_ghost);
+            uint32_t from_m = tour[0] ? recorder_tour_m(user, route, tour) : 0;
+            bool race = len_m && !tour[0] && recorder_find_ghost(user, route, len_m, &s_ghost);
             lock();
             s_status.start_wait = false;
             if (s_start_pending) {
                 s_start_pending = false;
-                start_ride(s_start_wo, s_start_route);
+                start_ride(s_start_wo, s_start_route, from_m);
                 if (race && s_ride.route && strcmp(s_ride.route->name, route) == 0) {
                     ride_set_ghost(&s_ride, &s_ghost);
                 }
@@ -458,6 +461,15 @@ bool app_start_route_mem(const route_t *r)
         app_post_action(ACT_START_ROUTE);
     }
     return ok;
+}
+
+uint32_t app_tour_m(const char *route_name, const char *tour_start)
+{
+    char user[sizeof(s_settings.users[0].id)];
+    lock();
+    snprintf(user, sizeof(user), "%s", settings_user(&s_settings)->id);
+    unlock();
+    return recorder_tour_m(user, route_name, tour_start);
 }
 
 const route_t *app_route(void) { return s_ride.route; }

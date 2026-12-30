@@ -54,25 +54,30 @@ void ride_start(ride_t *r, const workout_t *wo, uint32_t now_ms, uint32_t utc)
     metrics_init(&r->m);
 }
 
-void ride_start_route(ride_t *r, const route_t *route, uint32_t now_ms, uint32_t utc)
+void ride_start_route(ride_t *r, const route_t *route, uint32_t from_m, uint32_t now_ms, uint32_t utc)
 {
     ride_start(r, NULL, now_ms, utc);
     r->route = route && route_length_m(route) > 0 ? route : NULL;
+    // Past the end is the end: that ride is flat from the first second
+    uint32_t len = r->route ? route_length_m(route) : 0;
+    r->route_from_m = from_m < len ? from_m : len;
+    r->route_done = r->route && from_m >= len;
 }
 
-static uint32_t ride_dist_m(const ride_t *r) { return (uint32_t)(r->m.distance_mm / 1000); }
+// Position on the route
+static uint32_t route_dist_m(const ride_t *r) { return r->route_from_m + (uint32_t)(r->m.distance_mm / 1000); }
 
 void ride_set_ghost(ride_t *r, const ghost_t *g)
 {
-    // Only a ride that finished the route can be raced
-    r->ghost = r->route && g && ghost_time_at(g, route_length_m(r->route)) > 0 ? g : NULL;
+    // Only a ride that finished the route can be raced, and only from its start
+    r->ghost = r->route && r->route_from_m == 0 && g && ghost_time_at(g, route_length_m(r->route)) > 0 ? g : NULL;
 }
 
 // The road grade before virtual gearing: the route's, or the rider's own (Grade buttons)
 static int16_t road_grade(const ride_t *r)
 {
     if (r->route && !r->route_done) {
-        int g = route_grade(r->route, ride_dist_m(r));
+        int g = route_grade(r->route, route_dist_m(r));
         return (int16_t)(g < VSHIFT_GRADE_MIN ? VSHIFT_GRADE_MIN : g > VSHIFT_GRADE_MAX ? VSHIFT_GRADE_MAX : g);
     }
     return r->route ? 0 : r->base_grade;  // a finished route continues flat
@@ -546,7 +551,7 @@ bool ride_tick(ride_t *r, uint32_t now_ms, uint32_t utc, ride_sample_t *sample, 
     r->n_samples++;
     metrics_add(&r->m, sample);
     r->p3[r->n_samples % 3] = sample->power_w;
-    if (r->route && !r->route_done && ride_dist_m(r) >= route_length_m(r->route)) {
+    if (r->route && !r->route_done && route_dist_m(r) >= route_length_m(r->route)) {
         r->route_done = true;  // on along a flat road
         r->route_finish_s = r->n_samples;
         *beeps = 3;
@@ -581,13 +586,14 @@ void ride_view(const ride_t *r, ride_view_t *v)
     v->base_grade = road_grade(r);
     if (r->route) {
         v->route = true;
+        v->tour = r->route->tour[0] != 0;
         v->route_len_m = route_length_m(r->route);
-        v->route_dist_m = ride_dist_m(r);
+        v->route_dist_m = route_dist_m(r);
         v->route_done = r->route_done;
         if (r->ghost) {
             // How much longer the best ride needed to get as far (finished: to the end)
             uint32_t len = route_length_m(r->route);
-            uint32_t d = r->route_done ? len : ride_dist_m(r);
+            uint32_t d = r->route_done ? len : route_dist_m(r);
             int32_t t = r->route_done ? (int32_t)r->route_finish_s : (int32_t)r->n_samples;
             int32_t gt = ghost_time_at(r->ghost, d);
             v->race = gt >= 0;

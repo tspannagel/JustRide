@@ -93,6 +93,7 @@ static lv_obj_t *pv_title, *pv_profile, *pv_val[4], *pv_cap[4], *pv_icon[4], *pv
 EXT_RAM_BSS_ATTR static workout_t s_preview;  // workout shown on the preview screen (PSRAM)
 EXT_RAM_BSS_ATTR static route_t s_route_pv;   // route shown there instead (s_pv_route)
 static bool s_pv_route;
+static bool s_pv_arrived;                     // ... a tour ridden to its end: nothing to start
 static const char *s_preview_path;   // points into s_paths; NULL: built in memory (adaptive ride, FTP test)
 static lv_obj_t *s_preview_from;     // screen the preview's back button returns to
 static lv_obj_t *ad_dur, *ad_power, *ad_hr, *ad_avg_label;
@@ -318,9 +319,18 @@ typedef struct {
     int32_t pos_s;  // workout time to mark, < 0: none
     const route_t *route;  // instead of w: the route's elevation
     int32_t pos_m;         // distance to mark, < 0: none
+    uint32_t from_m, to_m; // the part shown (to_m 0: all of it)
 } profile_t;
 
 static profile_t s_pv_prof, s_ride_prof;
+
+#define TOUR_VIEW_M 30000  // the ride screen shows this much of a longer tour
+
+// "412.3 km"
+static void fmt_km(char *buf, size_t n, uint32_t m)
+{
+    snprintf(buf, n, "%lu.%lu km", (unsigned long)(m / 1000), (unsigned long)(m % 1000 / 100));
+}
 
 static void fill(lv_layer_t *layer, int x1, int y1, int x2, int y2, uint32_t color, lv_opa_t opa)
 {
@@ -355,24 +365,31 @@ static uint32_t grade_color(int16_t g) { return ZONE_RGB[grade_zone(g)]; }
 
 // A route's elevation, one column per pixel coloured by gradient; done part dimmed,
 // marker at pos_m. Solid fills (no gradients on the dark surface: RGB565 bands).
-static void draw_route(lv_obj_t *o, lv_layer_t *layer, const route_t *r, int32_t pos_m)
+static void draw_route(lv_obj_t *o, lv_layer_t *layer, const profile_t *p)
 {
+    const route_t *r = p->route;
+    int32_t pos_m = p->pos_m;
     lv_area_t a;
     lv_obj_get_content_coords(o, &a);
     int width = lv_area_get_width(&a), height = lv_area_get_height(&a);
-    uint32_t len = route_length_m(r);
-    if (width <= 0 || width > BSP_LCD_W || height <= 0 || len == 0) {
+    uint32_t from = p->to_m ? p->from_m : 0, to = p->to_m ? p->to_m : route_length_m(r);
+    if (width <= 0 || width > BSP_LCD_W || height <= 0 || to <= from) {
         return;
     }
-    int32_t lo = r->ele_cm[0], hi = r->ele_cm[0];
-    for (uint32_t i = 1; i < r->n; i++) {
+    uint32_t len = to - from;
+    int32_t lo = route_ele_cm(r, from), hi = lo;
+    for (uint32_t i = from / r->step_m; i < r->n && i * r->step_m <= to; i++) {
         lo = r->ele_cm[i] < lo ? r->ele_cm[i] : lo;
         hi = r->ele_cm[i] > hi ? r->ele_cm[i] : hi;
     }
     int32_t range = hi - lo < 5000 ? 5000 : hi - lo;  // at least 50 m: flat routes stay flat
-    int marker = pos_m < 0 ? -1 : (int)((uint64_t)(pos_m > (int32_t)len ? len : (uint32_t)pos_m) * width / len);
+    int marker = -1;
+    if (pos_m >= 0) {
+        uint32_t d = (uint32_t)pos_m < from ? 0 : (uint32_t)pos_m - from;
+        marker = (int)((uint64_t)(d > len ? len : d) * width / len);
+    }
     for (int x = 0; x < width; x++) {
-        uint32_t d = (uint32_t)(((2ULL * x + 1) * len) / (2ULL * width));
+        uint32_t d = from + (uint32_t)(((2ULL * x + 1) * len) / (2ULL * width));
         int y = a.y2 - (int)((int64_t)(route_ele_cm(r, d) - lo) * (height - 2) / range);
         bool done = x < marker;
         fill(layer, a.x1 + x, y, a.x1 + x, a.y2, grade_color(route_grade(r, d)), done ? LV_OPA_20 : LV_OPA_60);
@@ -391,7 +408,7 @@ static void draw_profile(lv_event_t *e)
 {
     const profile_t *p = lv_event_get_user_data(e);
     if (p->route) {
-        draw_route(lv_event_get_target_obj(e), lv_event_get_layer(e), p->route, p->pos_m);
+        draw_route(lv_event_get_target_obj(e), lv_event_get_layer(e), p);
         return;
     }
     const workout_t *w = p->w;
@@ -1095,10 +1112,32 @@ static void open_route_preview(const char *path)
     lv_label_set_text(pv_note, "Free ride along the route: the trainer follows its gradient by distance "
                                "(-10 to +20 %), your virtual gears work as usual. Flat road after the end.");
     lv_label_set_text(pv_msg, "");
+    uint32_t done = 0;
+    s_pv_arrived = false;
+    if (s_route_pv.tour[0]) {
+        done = app_tour_m(s_route_pv.name, s_route_pv.tour);
+        s_pv_arrived = done >= i.length_m;
+        char a[16], b[16];
+        fmt_km(a, sizeof(a), done);
+        fmt_km(b, sizeof(b), i.length_m - (s_pv_arrived ? i.length_m : done));
+        if (s_pv_arrived) {
+            lv_label_set_text(pv_note, "You have arrived! To ride this tour again, tap \"Start again\" under Routes "
+                                       "in the web app.");
+        } else if (done) {
+            lv_label_set_text_fmt(pv_note, "%s ridden, %s to go. Ride as far as you like today: the next ride goes on "
+                                           "where you stop.", a, b);
+        } else {
+            lv_label_set_text(pv_note, "A tour in stages: ride as far as you like today, the next ride goes on where "
+                                       "you stop. Your virtual gears work as on any route.");
+        }
+        lv_label_set_text(pv_start, s_pv_arrived ? LV_SYMBOL_OK " Arrived"
+                                    : done       ? LV_SYMBOL_PLAY " Continue tour"
+                                                 : LV_SYMBOL_PLAY " Start tour");
+    }
     s_pv_route = true;
     s_preview_path = path;
     s_preview_from = scr_workouts;
-    s_pv_prof = (profile_t){.route = &s_route_pv, .pos_m = -1};
+    s_pv_prof = (profile_t){.route = &s_route_pv, .pos_m = done ? (int32_t)(s_pv_arrived ? i.length_m : done) : -1};
     lv_obj_invalidate(pv_profile);
     go(scr_preview);
 }
@@ -1158,6 +1197,9 @@ static void on_workout(lv_event_t *e)
 static void on_preview_start(lv_event_t *e)
 {
     if (s_pv_route) {
+        if (s_pv_arrived) {
+            return;
+        }
         if (!app_start_route_mem(&s_route_pv)) {
             lv_label_set_text(pv_msg, "Could not start this route");
         }
@@ -1327,6 +1369,9 @@ typedef struct {
     time_t mtime;
     bool ok;
     char info[40];     // "45 min  -  TSS 52", "12.4 km  -  350 m up"
+    char tour[ROUTE_TOUR_LEN];  // tours: start time, name and length, for the rider's progress
+    char name[ROUTE_NAME_LEN];
+    uint32_t len_m;
     uint8_t h[MINI_W]; // column heights, 0..255 of the graphic
     uint8_t c[MINI_W]; // ZONE_RGB index
 } wo_item_t;
@@ -1402,6 +1447,24 @@ static void mini_route(wo_item_t *it, const route_t *r)
     route_info(r, &i);
     snprintf(it->info, sizeof(it->info), "%lu.%lu km  -  %lu m up", (unsigned long)(i.length_m / 1000),
              (unsigned long)(i.length_m % 1000 / 100), (unsigned long)i.climb_m);
+    memcpy(it->tour, r->tour, sizeof(it->tour));
+    memcpy(it->name, r->name, sizeof(it->name));
+    it->len_m = len;
+}
+
+// A tour's info line is the active rider's progress, so it isn't cached with the row
+static void tour_info(char *buf, size_t n, const wo_item_t *it)
+{
+    uint32_t done = app_tour_m(it->name, it->tour);
+    char b[16];
+    fmt_km(b, sizeof(b), it->len_m > done ? it->len_m - done : 0);
+    if (done >= it->len_m) {
+        snprintf(buf, n, "Tour  -  arrived");
+    } else if (done) {
+        snprintf(buf, n, "Tour  -  %s to go", b);
+    } else {
+        snprintf(buf, n, "Tour  -  %s", b);
+    }
 }
 
 // Reads one file for its row, or takes the row from the previous list if the file is unchanged.
@@ -1587,7 +1650,13 @@ static void open_workouts(lv_event_t *e)
         for (char *c = name; *c; c++) {
             *c = *c == '_' ? ' ' : *c;
         }
-        wo_row(route ? LV_SYMBOL_GPS : LV_SYMBOL_PLAY, name, s_items[i].info, &s_items[i], on_workout, s_paths[i]);
+        char info[40];
+        if (s_items[i].tour[0]) {
+            tour_info(info, sizeof(info), &s_items[i]);
+        } else {
+            memcpy(info, s_items[i].info, sizeof(info));
+        }
+        wo_row(route ? LV_SYMBOL_GPS : LV_SYMBOL_PLAY, name, info, &s_items[i], on_workout, s_paths[i]);
     }
     memcpy(s_cache, s_items, (size_t)n * sizeof(s_items[0]));
     s_n_cache = n;
@@ -1985,6 +2054,13 @@ static void update_ride(const ride_view_t *v)
         const route_t *rt = app_route();
         if (rt && (s_ride_prof.route != rt || s_ride_prof.pos_m != (int32_t)v->route_dist_m)) {
             s_ride_prof = (profile_t){.route = rt, .pos_m = (int32_t)v->route_dist_m};
+            if (v->tour && v->route_len_m > TOUR_VIEW_M) {
+                // Hundreds of km on 460 pixels show nothing: the road around the rider
+                uint32_t back = TOUR_VIEW_M / 6, max = v->route_len_m - TOUR_VIEW_M;
+                uint32_t from = v->route_dist_m > back ? v->route_dist_m - back : 0;
+                s_ride_prof.from_m = from < max ? from : max;
+                s_ride_prof.to_m = s_ride_prof.from_m + TOUR_VIEW_M;
+            }
             lv_obj_invalidate(r_profile);
         }
     } else if (in_workout) {
@@ -2211,10 +2287,16 @@ static void update_summary(const ride_view_t *v, const app_status_t *st)
         char gap[40];
         race_text(gap, sizeof(gap), v);
         lv_label_set_text_fmt(sum_note, "Route: %s%s", gap, v->race_gap_s > 0 ? ". New best!" : ".");
+    } else if (v->tour && v->route_done) {
+        lv_label_set_text(sum_note, "You have arrived! Tour done.");
+    } else if (v->tour) {
+        char left[16];
+        fmt_km(left, sizeof(left), v->route_len_m - v->route_dist_m);
+        lv_label_set_text_fmt(sum_note, "Tour: %s to go. The next ride goes on from here.", left);
     } else if (v->route_done) {
         lv_label_set_text(sum_note, "Route done. Next time you race this ride.");
     }
-    show(sum_note, !st->saving && (!st->saved || st->ftp_test || v->route_done));
+    show(sum_note, !st->saving && (!st->saved || st->ftp_test || v->route_done || v->tour));
 
     // 95 % of this ride's best 20 min beat the FTP: offer it, never apply it silently.
     // A test's result is already applied: offer the old value back.

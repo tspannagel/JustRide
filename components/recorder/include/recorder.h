@@ -38,5 +38,7 @@ bool recorder_redate(int64_t delta_s, int32_t utc_offset_s);
 // speed from their per-second CSV. False if there is none.
 #define RECORDER_GHOST_TRIES 3
 bool recorder_find_ghost(const char *user_id, const char *route_name, uint32_t len_m, ghost_t *g);
+// Metres the rider has covered on a tour so far (route.h), from summary.csv
+uint32_t recorder_tour_m(const char *user_id, const char *route_name, const char *tour_start);
 // At boot: finish a ride that was interrupted by a crash or power loss.
 void recorder_recover(void);

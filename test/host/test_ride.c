@@ -368,7 +368,7 @@ static void test_route_ride(void)
     steep_route();
     ride_init(&r, &cfg);
     uint32_t now = 1000;
-    ride_start_route(&r, &route, now, 0);
+    ride_start_route(&r, &route, 0, now, 0);
     ride_view_t v;
     ride_view(&r, &v);
     CHECK(v.route);
@@ -397,6 +397,46 @@ static void test_route_ride(void)
     CHECK(beeps >= 3);
 }
 
+// A tour goes on where the last ride ended; the ride's own distance starts at 0
+static void test_tour_ride(void)
+{
+    steep_route();
+    strcpy(route.tour, "2026-12-30T10:00:00Z");
+    ride_init(&r, &cfg);
+    uint32_t now = 1000;
+    ride_start_route(&r, &route, 700, now, 0);
+    ride_view_t v;
+    ride_view(&r, &v);
+    CHECK(v.tour && !v.route_done);
+    CHECK_EQ(v.route_dist_m, 700);
+    CHECK_EQ(v.base_grade, VSHIFT_GRADE_MAX);  // in the climb, clamped like any grade
+    static ghost_t g;
+    ghost_begin(&g);
+    for (int i = 0; i < 300; i++) {
+        ride_sample_t s = {.speed_kmh100 = 3600};
+        ghost_add(&g, &s);
+    }
+    ride_set_ghost(&r, &g);
+    ride_for(&now, 12, 200, NULL);  // 100 m
+    ride_view(&r, &v);
+    CHECK(!v.race);  // a stage isn't raced
+    CHECK(v.route_dist_m >= 790 && v.route_dist_m <= 810);
+    CHECK(v.sum.distance_m <= 110);
+    int beeps = 0;
+    ride_for(&now, 30, 200, &beeps);
+    ride_view(&r, &v);
+    CHECK(v.route_done && beeps >= 3);
+    CHECK_EQ(v.base_grade, 0);
+
+    // Started at or past the end: flat from the first second
+    ride_init(&r, &cfg);
+    ride_start_route(&r, &route, 5000000, now, 0);
+    ride_view(&r, &v);
+    CHECK(v.route_done);
+    CHECK_EQ(v.route_dist_m, 1000);
+    CHECK_EQ(v.base_grade, 0);
+}
+
 // Race the best earlier ride: 1 km route; the ghost rode it at 10 m/s (100 s)
 static void test_race_ghost(void)
 {
@@ -409,7 +449,7 @@ static void test_race_ghost(void)
     steep_route();
     ride_init(&r, &cfg);
     uint32_t now = 1000;
-    ride_start_route(&r, &route, now, 0);
+    ride_start_route(&r, &route, 0, now, 0);
     ride_set_ghost(&r, &g);
     // ride_for: 30 km/h = 8.33 m/s, slower than the ghost
     ride_for(&now, 60, 200, NULL);
@@ -434,7 +474,7 @@ static void test_race_ghost(void)
         ghost_add(&g, &s);
     }
     ride_init(&r, &cfg);
-    ride_start_route(&r, &route, now, 0);
+    ride_start_route(&r, &route, 0, now, 0);
     ride_set_ghost(&r, &g);
     ride_for(&now, 10, 200, NULL);
     ride_view(&r, &v);
@@ -755,6 +795,7 @@ int main(void)
     test_no_auto_pause_in_ramp();
     test_lap_and_interval_feedback();
     test_route_ride();
+    test_tour_ride();
     test_race_ghost();
     test_adaptive_hr();
     test_adaptive_hr_zone();

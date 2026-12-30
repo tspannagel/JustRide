@@ -444,3 +444,28 @@ details.card[open] summary { margin-bottom: 4px; }
 #rt-new .route-profile { height: 160px; }
 #rt-new .card { margin-bottom: 16px; }
 #rt-new .actions { justify-content: flex-end; margin-top: 14px; }
+#rt-new .switch { margin-top: 14px; }
+.rt-actions { justify-content: flex-end; margin-top: 14px; }
+.progress.tour { margin: 12px 0 10px; }
+.progress.tour span { background: var(--c-dist); }
+
+/* Map (tours.js): tiles are made for light mode, so dark mode turns them over */
+#rt-plan { margin-bottom: 16px; }
+.tp-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+.tp-form .field div { display: flex; gap: 8px; }
+.tp-form input, .tp-form select { flex: 1; width: auto; min-width: 0; }
+.tp-found { display: grid; gap: 6px; margin-top: 10px; }
+.tp-found .btn { justify-content: flex-start; text-align: left; white-space: normal; height: auto; min-height: 44px; }
+.map { height: min(56vh, 480px); margin-top: 12px; border-radius: 10px; background: var(--surface-2); font: inherit; z-index: 0; isolation: isolate; }
+.map.small-map { height: 320px; }
+.track { fill: none; stroke: var(--link); stroke-width: 5; }
+.track.done { stroke: var(--good); }
+.pin { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; border: 2px solid var(--accent-ink);
+  background: var(--accent); color: var(--accent-ink); font: 700 13px var(--font); }
+.pin.via { scale: 0.7; }
+.pin.here { background: var(--good); }
+.map .leaflet-control-attribution, .map .leaflet-bar a { background: var(--surface); color: var(--text-2); }
+.map .leaflet-control-attribution a { color: var(--link); }
+.map .leaflet-bar, .map .leaflet-bar a { border-color: var(--line-2); }
+@media (prefers-color-scheme: dark) { .map .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9); } }
+@media (max-width: 900px) { .tp-form { grid-template-columns: minmax(0, 1fr); } }
