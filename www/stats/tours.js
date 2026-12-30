@@ -1,15 +1,18 @@
 // The map: plan a way from a start to a destination, and show a saved route's track.
 // The only part of the app that needs internet, and only once a map is opened: Leaflet
-// comes from the SD card, map tiles and place search from OpenStreetMap, the cycling route
-// with elevation from BRouter. The browser asks them, never the head unit. All three are
-// free public services: one search per Find, one routing request at a time, legs reused.
+// comes from the SD card, map tiles and place search from OpenStreetMap, the way by bike
+// from FOSSGIS (OpenStreetMap Germany). The browser asks them, never the head unit. All are
+// free public services: one search per Find, one routing request at a time, parts reused.
 import { $, esc, fmt } from './core.js';
 
 const LEAFLET = './vendor/leaflet-1.9.4/';
 const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
-const SEARCH = 'https://nominatim.openstreetmap.org/search';
-const ROUTER = 'https://brouter.de/brouter';
-const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, routes: <a href="https://brouter.de" target="_blank" rel="noopener">BRouter</a>';
+const PLACES = 'https://nominatim.openstreetmap.org/';
+// Valhalla: the way with elevation, up to 150 km per request. OSRM: any distance in a second,
+// no elevation; only used to find the points where a longer way is cut into parts.
+const VALHALLA = 'https://valhalla1.openstreetmap.de/route';
+const OSRM = 'https://routing.openstreetmap.de/routed-bike/route/v1/driving/';
+const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, routes: <a href="https://www.fossgis.de" target="_blank" rel="noopener">FOSSGIS</a> (Valhalla, OSRM)';
 
 let L = null;
 
@@ -51,7 +54,11 @@ let map = null, line = null, onRoute = null;
 let from = null, to = null, via = [];  // { lat, lon, name, marker }
 let run = 0, timer = 0, ctl = null;
 let fit = true;                        // zoom to the next way found (not after moving a stop)
-const legs = new Map();                // "profile a b" -> [{lat, lon, ele}]
+const parts = new Map();               // "profile a b" -> [{lat, lon, ele}]
+const PART_M = 80000;                  // a longer leg is planned in parts of this length
+const ELE_M = 30;                      // elevation this often
+const TRIES = 4;
+const PROFILES = { quiet: { bicycle_type: 'Hybrid', use_roads: 0.2 }, road: { bicycle_type: 'Road', use_roads: 0.6 } };
 
 const status = (msg, tone = 'muted') => { const el = $('#tp-status'); el.textContent = msg; el.className = `small ${tone}`; };
 const stops = () => [from, ...via, to].filter(Boolean);
@@ -71,7 +78,7 @@ export async function openPlanner(cb) {
     else addVia(p.lat, p.lng);
   });
   for (const which of ['from', 'to']) $(`#tp-${which}-form`).onsubmit = (e) => { e.preventDefault(); search(which); };
-  $('#tp-profile').onchange = reroute;
+  $('#tp-profile').onchange = $('#tp-retry').onclick = reroute;
   status('Where do you start?');
 }
 
@@ -86,6 +93,7 @@ export function closePlanner() {
   via = [];
   $('#tp-from').value = $('#tp-to').value = '';
   $('#tp-found').innerHTML = '';
+  $('#tp-retry').hidden = true;
 }
 
 function marker(p, icon) {
@@ -132,7 +140,7 @@ async function search(which) {
   status('Searching…');
   let hits;
   try {
-    const r = await fetch(`${SEARCH}?format=jsonv2&limit=5&q=${encodeURIComponent(q)}`);
+    const r = await fetch(`${PLACES}search?format=jsonv2&limit=5&q=${encodeURIComponent(q)}`);
     if (!r.ok) throw new Error(r.status);
     hits = await r.json();
   } catch {
@@ -157,6 +165,7 @@ async function search(which) {
 function reroute() {
   run++;
   ctl?.abort();
+  $('#tp-retry').hidden = true;
   line?.remove();
   line = null;
   onRoute(null, null);
@@ -171,14 +180,13 @@ async function route() {
   ctl = new AbortController();
   try {
     for (let i = 0; i + 1 < s.length; i++) {
-      if (s.length > 2) status(`Looking for the way… part ${i + 1} of ${s.length - 1}`);
-      const leg = await fetchLeg(s[i], s[i + 1], profile);
+      const leg = await fetchLeg(s[i], s[i + 1], profile, ctl.signal, s.length > 2 ? ` to stop ${i + 1} of ${s.length - 1}` : '');
       if (id !== run) return;
       points.push(...(i ? leg.slice(1) : leg));
     }
     onRoute(`${from.name} - ${to.name}`, points);
   } catch (err) {
-    if (id === run) status(err.message, 'bad');
+    if (id === run) { status(err.message, 'bad'); $('#tp-retry').hidden = false; }
     return;
   }
   line = L.polyline(points.map(xy), { className: 'track', interactive: false }).addTo(map);
@@ -189,24 +197,85 @@ async function route() {
   status(`${fmt.num(m / 1000, 1)} km by bike. Check the name below and save it to the device.`, '');
 }
 
-async function fetchLeg(a, b, profile) {
-  const ll = (p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`, key = `${profile} ${ll(a)} ${ll(b)}`;
-  if (legs.has(key)) return legs.get(key);
-  let r;
-  try {
-    r = await fetch(`${ROUTER}?lonlats=${encodeURIComponent(`${ll(a)}|${ll(b)}`)}&profile=${profile}&alternativeidx=0&format=geojson`, { signal: ctl.signal });
-  } catch {
-    throw new Error('The route planner doesn\'t answer. Is this phone or computer on the internet?');
+const ll = (p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`;
+const pause = (ms, signal) => new Promise((ok) => setTimeout(ok, ms)).then(() => signal.throwIfAborted());
+const NO_WAY = 'No way by bike between these points. Move them closer to a road, or add a place on the way.';
+
+// The way from a to b; parts already found are kept, so trying again goes on there
+async function fetchLeg(a, b, profile, signal, label) {
+  status(`Looking for the way${label}…`);
+  const s = await cuts(a, b, signal), out = [];
+  for (let i = 0; i + 1 < s.length; i++) {
+    if (s.length > 2) status(`Looking for the way${label}, part ${i + 1} of ${s.length - 1}…`);
+    const part = await fetchPart(s[i], s[i + 1], profile, signal);
+    out.push(...(i ? part.slice(1) : part));
   }
-  const text = await r.text();
-  let c = null;
-  try { c = JSON.parse(text).features[0].geometry.coordinates; } catch { /* BRouter answers errors as plain text */ }
-  if (!r.ok || !(c?.length > 1)) {
-    if (/watchdog|timeout|too/i.test(text) || r.status >= 500) throw new Error('Too far to plan in one go. Tap the map to add places on the way, then each part is planned on its own.');
-    if (/position not mapped|island|no track/i.test(text)) throw new Error('No way by bike between these points. Move them closer to a road, or add a place on the way.');
-    throw new Error(`No route found: ${text.trim().slice(0, 120) || r.status}`);
+  return out;
+}
+
+// a, points on the way every PART_M or so, b
+async function cuts(a, b, signal) {
+  if (map.distance(xy(a), xy(b)) < 1.2 * PART_M) return [a, b];
+  const d = await ask(`${OSRM}${ll(a)};${ll(b)}?overview=simplified&geometries=geojson`, signal);
+  if (d.code !== 'Ok') throw new Error(NO_WAY);
+  const way = d.routes[0].geometry.coordinates.map(([lon, lat]) => ({ lat, lon })), at = [0];
+  for (let i = 1; i < way.length; i++) at.push(at[i - 1] + map.distance(xy(way[i - 1]), xy(way[i])));
+  const n = Math.max(2, Math.round(at.at(-1) / PART_M)), out = [a];
+  for (let k = 1; k < n; k++) out.push(way[at.findIndex((m) => m >= k * at.at(-1) / n)]);
+  return [...out, b];
+}
+
+async function fetchPart(a, b, profile, signal) {
+  const key = `${profile} ${ll(a)} ${ll(b)}`;
+  if (parts.has(key)) return parts.get(key);
+  const q = { locations: [a, b].map(({ lat, lon }) => ({ lat, lon })), costing: 'bicycle', costing_options: { bicycle: PROFILES[profile] },
+    elevation_interval: ELE_M, directions_type: 'none', units: 'km' };
+  const d = await ask(`${VALHALLA}?json=${encodeURIComponent(JSON.stringify(q))}`, signal);
+  if (!d.trip) throw new Error([171, 442].includes(d.error_code) ? NO_WAY : `No route found: ${String(d.error || 'unknown answer').slice(0, 120)}`);
+  const part = d.trip.legs.flatMap(legPoints);
+  parts.set(key, part);
+  await pause(1000, signal);  // fair use: about one request a second
+  return part;
+}
+
+// One point per elevation value, evenly spaced along the shape
+function legPoints(leg) {
+  const way = polyline6(leg.shape), ele = leg.elevation || [], at = [0];
+  for (let i = 1; i < way.length; i++) at.push(at[i - 1] + map.distance(xy(way[i - 1]), xy(way[i])));
+  if (ele.length < 2) return way;  // profileFromPoints() says that the elevation is missing
+  return ele.map((e, k) => {
+    const x = k * at.at(-1) / (ele.length - 1);
+    let lo = 0, hi = way.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (at[m] <= x) lo = m; else hi = m; }
+    const f = at[hi] > at[lo] ? (x - at[lo]) / (at[hi] - at[lo]) : 0, a = way[lo], b = way[hi];
+    return { lat: a.lat + (b.lat - a.lat) * f, lon: a.lon + (b.lon - a.lon) * f, ele: Number.isFinite(e) && e > -500 && e < 9000 ? e : null };
+  });
+}
+
+// Google's polyline format with 6 decimals
+function polyline6(str) {
+  const out = [], v = [0, 0];
+  for (let i = 0, k = 0; i < str.length; k ^= 1) {
+    let n = 0, shift = 0, c;
+    do { c = str.charCodeAt(i++) - 63; n |= (c & 31) << shift; shift += 5; } while (c >= 32);
+    v[k] += n & 1 ? ~(n >> 1) : n >> 1;
+    if (k) out.push({ lat: v[0] / 1e6, lon: v[1] / 1e6 });
   }
-  const leg = c.map(([lon, lat, ele]) => ({ lat, lon, ele: Number.isFinite(ele) ? ele : null }));
-  legs.set(key, leg);
-  return leg;
+  return out;
+}
+
+// JSON, also of an error answer; again after a pause if the server is busy
+async function ask(url, signal) {
+  for (let t = 1; ; t++) {
+    let r = null;
+    try {
+      r = await fetch(url, { signal });
+      if (r.status !== 429 && r.status < 500) return await r.json();
+    } catch { signal.throwIfAborted(); }
+    if (t >= TRIES) {
+      throw new Error(r ? 'The route planner is busy. Try again in a minute; what it found so far is kept.'
+        : 'The route planner doesn\'t answer. Is this phone or computer on the internet?');
+    }
+    await pause(1500 * t, signal);
+  }
 }

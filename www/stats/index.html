@@ -101,13 +101,14 @@
       <div class="tp-form">
         <form class="field wide" id="tp-from-form"><span>Start</span><div><input id="tp-from" type="search" enterkeyhint="search" autocomplete="off" placeholder="Place, or tap the map"><button class="btn ghost">Find</button></div></form>
         <form class="field wide" id="tp-to-form"><span>Destination</span><div><input id="tp-to" type="search" enterkeyhint="search" autocomplete="off" placeholder="Place, or tap the map"><button class="btn ghost">Find</button></div></form>
-        <label class="field wide"><span>Roads</span><div><select id="tp-profile"><option value="trekking">Cycle routes, quiet roads</option><option value="fastbike">Road bike, fast</option></select></div></label>
+        <label class="field wide"><span>Roads</span><div><select id="tp-profile"><option value="quiet">Cycle routes, quiet roads</option><option value="road">Road bike, fast</option></select></div></label>
       </div>
       <div id="tp-found" class="tp-found"></div>
       <div id="tp-map" class="map"></div>
       <p id="tp-status" class="small" role="status"></p>
+      <button class="btn ghost" id="tp-retry" data-icon="cadence" hidden>Try again</button>
       <p class="caption">Tap the map for the start, then the destination, then any places to pass on the way. Drag a point to move it, tap a place on the way to remove it.
-        The map needs internet: your browser (not the head unit) sends the map area, your searches and the points to openstreetmap.org and brouter.de.</p>
+        The map needs internet: your browser (not the head unit) sends the map area, your searches and the points to openstreetmap.org and openstreetmap.de.</p>
     </div>
     <div id="rt-new"></div>
     <div id="rt-list" class="stack"></div>

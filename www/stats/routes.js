@@ -12,6 +12,7 @@ import { openPlanner, closePlanner, trackMap } from './tours.js';
 const MAX_POINTS = 20000;
 const STEPS = [10, 20, 50, 100];
 const SMOOTH_M = 40;           // moving average over ±40 m, twice
+const SMOOTH_MAP_M = 150;      // ways from the map: a height model puts a road on a hillside metres up or down
 const GEO_POINTS = 800;        // the track for the map, evenly spaced (~20 bytes each)
 const GRADE_WINDOW_M = 100;    // as on the device
 
@@ -49,7 +50,7 @@ const movingAvg = (v, r) => v.map((_, i) => {
 
 // {ele, step, geo} from points with elevation: elevations (m) every step metres, the track
 // at GEO_POINTS even distances. Throws with a reason the rider can act on
-export function profileFromPoints(points) {
+export function profileFromPoints(points, smooth = SMOOTH_M) {
   if (points.length < 2) throw new Error('it has no track');
   const withEle = points.filter((p) => p.ele != null).length;
   if (withEle < points.length * 0.9) throw new Error('it has no elevation data. Export the GPX from a route planner (Komoot, RideWithGPS, Strava) with elevation');
@@ -82,7 +83,7 @@ export function profileFromPoints(points) {
     const a = points[j], b = points[j + 1], span = d[j + 1] - d[j], f = span > 0 ? Math.min(1, (x - d[j]) / span) : 0;
     geo.push([a.lat + (b.lat - a.lat) * f, a.lon + (b.lon - a.lon) * f]);
   }
-  const s = Math.max(1, Math.round(SMOOTH_M / step));
+  const s = Math.max(1, Math.round(smooth / step));
   return { ele: movingAvg(movingAvg(out, s), s), step, geo };
 }
 
@@ -187,7 +188,7 @@ export function initRoutes() {
       if (pending?.planned) keep = { typed: pending.name !== pending.planned ? pending.name : null, tour: pending.tour };
       if (points) {
         const planned = plainName(name);
-        pending = { ...profileFromPoints(points), name: keep?.typed || planned, planned, tour: keep ? keep.tour : new Date() };
+        pending = { ...profileFromPoints(points, SMOOTH_MAP_M), name: keep?.typed || planned, planned, tour: keep ? keep.tour : new Date() };
       } else if (pending?.planned) {
         pending = null;
       }
@@ -207,7 +208,7 @@ function renderPending() {
     <label class="switch"><input type="checkbox" id="rt-tour"${pending.tour ? ' checked' : ''}><span></span><div><b>Ride it in stages</b>
       <small>Ride as far as you like each time, 30 km today, 50 tomorrow: the device goes on where you stopped, until you arrive.
         Off: every ride starts at the beginning, and you race your best time.</small></div></label>
-    <p class="caption">Steepest = the steepest 100 m. Smoothed over about 100 m, so GPS noise doesn't turn into sudden walls. On the device the trainer
+    <p class="caption">Steepest = the steepest 100 m. Smoothed, so errors in the heights don't turn into sudden walls. On the device the trainer
       follows the gradient by distance (−10 to +20 %); your virtual gears still work.</p>
     <div class="actions"><button class="btn ghost" id="rt-cancel">Cancel</button>
       <button class="btn primary" id="rt-save">${icon('save')}Save to device</button></div></div>`;

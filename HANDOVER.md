@@ -99,7 +99,8 @@ User's wish: choose start and destination on a map, then ride there freely, 30 k
 - No stored position: device and web app add up the rider's rides with the tour's name since its `tour=` time in `summary.csv`. "Start again" writes a new time. Deleting ride rows or renaming the tour changes the position.
 - Ride screen of a tour over 30 km shows the 30 km around the rider; `ride_start_route()` takes the start distance.
 - Older firmware refuses files with `tour=`/`geo=` lines ("Can't read this file"): flash before sending the web app.
-- Tested: host tests, UI shots, the web app in a browser with **made-up** map/search/routing answers (the cloud session couldn't reach those sites). To verify: `idf.py build`; the real openstreetmap.org/brouter.de from the browser at `http://trainer.local` (how long a way BRouter plans in one go; its error texts, `fetchLeg()`); resuming on the bike, also mid-climb.
+- Routing: OSRM (FOSSGIS) finds where to cut a long way, Valhalla (FOSSGIS, ≤ 150 km per request) plans the ~80 km parts with elevation; Berlin–Munich (684 km) takes ~18 s. brouter.de was tried first and killed most requests (25 of 25 for one 80 km part). Heights of planned ways are smoothed over ±150 m twice (`SMOOTH_MAP_M`): the height model showed 19–25 % walls along the Brenner valley, now 13 %.
+- Tested: host tests, UI shots, the web app in a browser against the real map, search and routing services. To verify: from the browser at `http://trainer.local`; resuming on the bike, also mid-climb.
 
 ## Adaptive workouts (built 2026-10-29, not yet ridden)
 
