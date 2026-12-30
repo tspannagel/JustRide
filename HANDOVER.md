@@ -92,6 +92,15 @@ Added the same day, host-tested but not built in this session (no ESP-IDF/LVGL i
 - Race your best (routes only: in ERG the power is set, so a race would compare intensity): `recorder_find_ghost()` picks rides with the route's name that covered it, measures the 3 fastest by average speed from their CSVs (outside the app lock, at start), `ride_set_ghost`; gap = seconds the best ride needed for the same distance minus ours, frozen at the end.
 - Virtual shifting v2 waits until v1 has been tried on the bike; intervals.icu/Strava upload skipped for now (user).
 
+## Tours: start and destination on a map, ridden in stages (built 2026-12-30, not yet ridden)
+
+User's wish: choose start and destination on a map, then ride there freely, 30 km today, 50 tomorrow, until arrived.
+- Web app: Routes → Plan on the map (`tours.js`), or the "Ride it in stages" switch for a GPX. The device resumes on its own; the web app isn't needed between rides.
+- No stored position: device and web app add up the rider's rides with the tour's name since its `tour=` time in `summary.csv`. "Start again" writes a new time. Deleting ride rows or renaming the tour changes the position.
+- Ride screen of a tour over 30 km shows the 30 km around the rider; `ride_start_route()` takes the start distance.
+- Older firmware refuses files with `tour=`/`geo=` lines ("Can't read this file"): flash before sending the web app.
+- Tested: host tests, UI shots, the web app in a browser with **made-up** map/search/routing answers (the cloud session couldn't reach those sites). To verify: `idf.py build`; the real openstreetmap.org/brouter.de from the browser at `http://trainer.local` (how long a way BRouter plans in one go; its error texts, `fetchLeg()`); resuming on the bike, also mid-climb.
+
 ## Adaptive workouts (built 2026-10-29, not yet ridden)
 
 User's choices: HR range adjusts power; an average watt goal is held (shortfalls made up later); cadence is a cue only; set up from builder blocks, generator presets (HR zone 2, Steady average) and a device quick start (Workouts → Zone ride).

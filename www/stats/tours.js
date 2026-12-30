@@ -1,0 +1,212 @@
+// The map: plan a way from a start to a destination, and show a saved route's track.
+// The only part of the app that needs internet, and only once a map is opened: Leaflet
+// comes from the SD card, map tiles and place search from OpenStreetMap, the cycling route
+// with elevation from BRouter. The browser asks them, never the head unit. All three are
+// free public services: one search per Find, one routing request at a time, legs reused.
+import { $, esc, fmt } from './core.js';
+
+const LEAFLET = './vendor/leaflet-1.9.4/';
+const TILES = 'https://tile.openstreetmap.org/{z}/{x}/{y}.png';
+const SEARCH = 'https://nominatim.openstreetmap.org/search';
+const ROUTER = 'https://brouter.de/brouter';
+const ATTRIBUTION = '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors, routes: <a href="https://brouter.de" target="_blank" rel="noopener">BRouter</a>';
+
+let L = null;
+
+async function newMap(el) {
+  if (!L) {
+    const lib = await import(`${LEAFLET}leaflet.js`);
+    await new Promise((ok, bad) => {  // before the first map: Leaflet measures itself
+      const css = Object.assign(document.createElement('link'), { rel: 'stylesheet', href: `${LEAFLET}leaflet.css`, onload: ok,
+        onerror: () => bad(new Error('leaflet.css is missing on the device')) });
+      document.head.prepend(css);  // style.css wins
+    });
+    L = lib;
+  }
+  const map = L.map(el, { worldCopyJump: true });
+  L.tileLayer(TILES, { maxZoom: 19, attribution: ATTRIBUTION }).addTo(map);
+  return map;
+}
+
+const pin = (cls, text = '') => L.divIcon({ className: '', html: `<span class="pin ${cls}">${text}</span>`, iconSize: [26, 26] });
+
+// ---- A saved track ------------------------------------------------------------------------
+
+// geo: [lat, lon] at even distances; frac: the part ridden (0..1)
+export async function trackMap(el, geo, frac) {
+  const map = await newMap(el);
+  const at = Math.min(1, frac) * (geo.length - 1), i = Math.floor(at), a = geo[i], b = geo[Math.min(i + 1, geo.length - 1)];
+  const here = [a[0] + (b[0] - a[0]) * (at - i), a[1] + (b[1] - a[1]) * (at - i)];
+  L.polyline(geo, { className: 'track' }).addTo(map);
+  if (frac > 0) L.polyline([...geo.slice(0, i + 1), here], { className: 'track done' }).addTo(map);
+  L.marker(geo[0], { icon: pin('', 'A'), interactive: false }).addTo(map);
+  L.marker(geo.at(-1), { icon: pin('', 'B'), interactive: false }).addTo(map);
+  if (frac > 0 && frac < 1) L.marker(here, { icon: pin('here'), interactive: false, zIndexOffset: 1000 }).addTo(map);
+  map.fitBounds(L.latLngBounds(geo), { padding: [24, 24] });
+}
+
+// ---- Planner ------------------------------------------------------------------------------
+
+let map = null, line = null, onRoute = null;
+let from = null, to = null, via = [];  // { lat, lon, name, marker }
+let run = 0, timer = 0, ctl = null;
+let fit = true;                        // zoom to the next way found (not after moving a stop)
+const legs = new Map();                // "profile a b" -> [{lat, lon, ele}]
+
+const status = (msg, tone = 'muted') => { const el = $('#tp-status'); el.textContent = msg; el.className = `small ${tone}`; };
+const stops = () => [from, ...via, to].filter(Boolean);
+
+// cb(name, points): the planned way, or (null, null) while there is none
+export async function openPlanner(cb) {
+  onRoute = cb;
+  $('#rt-plan').hidden = false;
+  if (map) { map.invalidateSize(); return; }
+  $('#tp-map').textContent = '';
+  map = await newMap($('#tp-map'));
+  map.setView([48, 10], 5);
+  map.on('click', (e) => {
+    const p = e.latlng.wrap();
+    if (!from) place('from', p.lat, p.lng);
+    else if (!to) place('to', p.lat, p.lng);
+    else addVia(p.lat, p.lng);
+  });
+  for (const which of ['from', 'to']) $(`#tp-${which}-form`).onsubmit = (e) => { e.preventDefault(); search(which); };
+  $('#tp-profile').onchange = reroute;
+  status('Where do you start?');
+}
+
+export function closePlanner() {
+  $('#rt-plan').hidden = true;
+  if (!map) return;
+  run++;
+  ctl?.abort();
+  clearTimeout(timer);
+  map.remove();
+  map = line = from = to = null;
+  via = [];
+  $('#tp-from').value = $('#tp-to').value = '';
+  $('#tp-found').innerHTML = '';
+}
+
+function marker(p, icon) {
+  p.marker = L.marker([p.lat, p.lon], { icon, draggable: true }).addTo(map);
+  p.marker.on('dragend', () => {
+    const q = p.marker.getLatLng().wrap();
+    Object.assign(p, { lat: q.lat, lon: q.lng });
+    if (p === from || p === to) setName(p, coords(p));
+    reroute();
+  });
+}
+
+const coords = (p) => `${p.lat.toFixed(3)}, ${p.lon.toFixed(3)}`;
+function setName(p, name) { p.name = name; $(p === from ? '#tp-from' : '#tp-to').value = name; }
+
+function place(which, lat, lon, name) {
+  const p = { lat, lon };
+  (which === 'from' ? from : to)?.marker.remove();
+  if (which === 'from') from = p; else to = p;
+  marker(p, pin('', which === 'from' ? 'A' : 'B'));
+  setName(p, name || coords(p));
+  fit = true;
+  if (!from) status('Where do you start?');
+  else if (!to) status('Where do you want to go?');
+  reroute();
+}
+
+// Into the leg where it adds the least distance
+function addVia(lat, lon) {
+  const p = { lat, lon }, s = stops();
+  const extra = (i) => map.distance(xy(s[i]), xy(p)) + map.distance(xy(p), xy(s[i + 1])) - map.distance(xy(s[i]), xy(s[i + 1]));
+  let best = 0;
+  for (let i = 1; i < s.length - 1; i++) if (extra(i) < extra(best)) best = i;
+  via.splice(best, 0, p);
+  marker(p, pin('via'));
+  p.marker.on('click', () => { p.marker.remove(); via = via.filter((v) => v !== p); reroute(); });
+  reroute();
+}
+const xy = (p) => [p.lat, p.lon];
+
+async function search(which) {
+  const q = $(`#tp-${which}`).value.trim(), el = $('#tp-found');
+  if (!q) return;
+  status('Searching…');
+  let hits;
+  try {
+    const r = await fetch(`${SEARCH}?format=jsonv2&limit=5&q=${encodeURIComponent(q)}`);
+    if (!r.ok) throw new Error(r.status);
+    hits = await r.json();
+  } catch {
+    status('The place search doesn\'t answer. Is this phone or computer on the internet? You can still tap the map.', 'bad');
+    return;
+  }
+  if (!map) return;
+  if (!hits.length) { el.innerHTML = ''; status(`Nothing found for "${q}"`, 'bad'); return; }
+  const take = (h) => {
+    el.innerHTML = '';
+    place(which, Number(h.lat), Number(h.lon), h.name || h.display_name.split(',')[0]);
+    if (!(from && to)) map.setView([Number(h.lat), Number(h.lon)], 10);
+  };
+  if (hits.length === 1) { take(hits[0]); return; }
+  status(which === 'from' ? 'Which start?' : 'Which destination?');
+  el.innerHTML = hits.map((h, i) => `<button class="btn ghost" data-i="${i}">${esc(h.display_name)}</button>`).join('');
+  el.onclick = (e) => { const b = e.target.closest('[data-i]'); if (b) take(hits[b.dataset.i]); };
+}
+
+// ---- Routing --------------------------------------------------------------------------------
+
+function reroute() {
+  run++;
+  ctl?.abort();
+  line?.remove();
+  line = null;
+  onRoute(null, null);
+  clearTimeout(timer);
+  if (!from || !to) return;
+  status('Looking for the way…');
+  timer = setTimeout(route, 500);  // several quick changes: one request
+}
+
+async function route() {
+  const id = run, s = stops(), profile = $('#tp-profile').value, points = [];
+  ctl = new AbortController();
+  try {
+    for (let i = 0; i + 1 < s.length; i++) {
+      if (s.length > 2) status(`Looking for the way… part ${i + 1} of ${s.length - 1}`);
+      const leg = await fetchLeg(s[i], s[i + 1], profile);
+      if (id !== run) return;
+      points.push(...(i ? leg.slice(1) : leg));
+    }
+    onRoute(`${from.name} - ${to.name}`, points);
+  } catch (err) {
+    if (id === run) status(err.message, 'bad');
+    return;
+  }
+  line = L.polyline(points.map(xy), { className: 'track', interactive: false }).addTo(map);
+  if (fit) map.fitBounds(line.getBounds(), { padding: [24, 24] });
+  fit = false;
+  let m = 0;
+  for (let i = 1; i < points.length; i++) m += map.distance(xy(points[i - 1]), xy(points[i]));
+  status(`${fmt.num(m / 1000, 1)} km by bike. Check the name below and save it to the device.`, '');
+}
+
+async function fetchLeg(a, b, profile) {
+  const ll = (p) => `${p.lon.toFixed(6)},${p.lat.toFixed(6)}`, key = `${profile} ${ll(a)} ${ll(b)}`;
+  if (legs.has(key)) return legs.get(key);
+  let r;
+  try {
+    r = await fetch(`${ROUTER}?lonlats=${encodeURIComponent(`${ll(a)}|${ll(b)}`)}&profile=${profile}&alternativeidx=0&format=geojson`, { signal: ctl.signal });
+  } catch {
+    throw new Error('The route planner doesn\'t answer. Is this phone or computer on the internet?');
+  }
+  const text = await r.text();
+  let c = null;
+  try { c = JSON.parse(text).features[0].geometry.coordinates; } catch { /* BRouter answers errors as plain text */ }
+  if (!r.ok || !(c?.length > 1)) {
+    if (/watchdog|timeout|too/i.test(text) || r.status >= 500) throw new Error('Too far to plan in one go. Tap the map to add places on the way, then each part is planned on its own.');
+    if (/position not mapped|island|no track/i.test(text)) throw new Error('No way by bike between these points. Move them closer to a road, or add a place on the way.');
+    throw new Error(`No route found: ${text.trim().slice(0, 120) || r.status}`);
+  }
+  const leg = c.map(([lon, lat, ele]) => ({ lat, lon, ele: Number.isFinite(ele) ? ele : null }));
+  legs.set(key, leg);
+  return leg;
+}

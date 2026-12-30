@@ -81,6 +81,7 @@ bool ghost_summary_row(const char *line, ghost_summary_t *out)
     }
     memset(out, 0, sizeof(*out));
     memcpy(out->ride_id, f[0], strnlen(f[0], sizeof(out->ride_id) - 1));
+    memcpy(out->start_utc, f[1], strnlen(f[1], sizeof(out->start_utc) - 1));
     memcpy(out->workout, f[4], strnlen(f[4], sizeof(out->workout) - 1));
     out->duration_s = (uint32_t)strtoul(f[2], NULL, 10);
     char *dot;
@@ -95,4 +96,12 @@ bool ghost_summary_row(const char *line, ghost_summary_t *out)
     }
     out->distance_m = (uint32_t)(km * 1000 + m);
     return true;
+}
+
+uint32_t tour_ride_m(const ghost_summary_t *ride, const char *route_name, const char *tour_start)
+{
+    bool dated = strcmp(ride->start_utc, "2020") >= 0;
+    return strcmp(ride->workout, route_name) == 0 && (!dated || strcmp(ride->start_utc, tour_start) >= 0)
+               ? ride->distance_m
+               : 0;
 }

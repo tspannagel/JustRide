@@ -92,9 +92,23 @@
   <!-- Workouts -->
   <section id="routes" class="view" hidden>
     <header class="page-head"><div><span class="eyebrow">Climbs &amp; loops</span><h1>Routes</h1></div>
-      <div class="actions"><button class="btn primary" id="rt-import-btn" data-icon="upload">Import GPX</button></div>
+      <div class="actions"><button class="btn ghost" id="rt-import-btn" data-icon="upload">Import GPX</button>
+        <button class="btn primary" id="rt-plan-btn" data-icon="map">Plan on the map</button></div>
       <input type="file" id="rt-import" accept=".gpx,application/gpx+xml" hidden>
     </header>
+    <div class="card" id="rt-plan" hidden>
+      <div class="card-head"><h2>From here to there</h2><button class="icon-btn" id="tp-close" aria-label="Close" data-icon="x"></button></div>
+      <div class="tp-form">
+        <form class="field wide" id="tp-from-form"><span>Start</span><div><input id="tp-from" type="search" enterkeyhint="search" autocomplete="off" placeholder="Place, or tap the map"><button class="btn ghost">Find</button></div></form>
+        <form class="field wide" id="tp-to-form"><span>Destination</span><div><input id="tp-to" type="search" enterkeyhint="search" autocomplete="off" placeholder="Place, or tap the map"><button class="btn ghost">Find</button></div></form>
+        <label class="field wide"><span>Roads</span><div><select id="tp-profile"><option value="trekking">Cycle routes, quiet roads</option><option value="fastbike">Road bike, fast</option></select></div></label>
+      </div>
+      <div id="tp-found" class="tp-found"></div>
+      <div id="tp-map" class="map"></div>
+      <p id="tp-status" class="small" role="status"></p>
+      <p class="caption">Tap the map for the start, then the destination, then any places to pass on the way. Drag a point to move it, tap a place on the way to remove it.
+        The map needs internet: your browser (not the head unit) sends the map area, your searches and the points to openstreetmap.org and brouter.de.</p>
+    </div>
     <div id="rt-new"></div>
     <div id="rt-list" class="stack"></div>
   </section>

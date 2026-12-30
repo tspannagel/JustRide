@@ -28,9 +28,14 @@ int32_t ghost_time_at(const ghost_t *g, uint32_t dist_m);
 // False for the header or a malformed row.
 typedef struct {
     char ride_id[24];
+    char start_utc[24];
     char workout[64];
     uint32_t duration_s;
     uint32_t distance_m;
 } ghost_summary_t;
 
 bool ghost_summary_row(const char *line, ghost_summary_t *out);
+
+// Metres a ride adds to a tour (route.h): its distance if it was ridden on this route since
+// the tour's start, else 0. A ride from before the clock was set (1970) counts too.
+uint32_t tour_ride_m(const ghost_summary_t *ride, const char *route_name, const char *tour_start);

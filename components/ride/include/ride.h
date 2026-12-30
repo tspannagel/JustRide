@@ -96,6 +96,7 @@ typedef struct {
     uint8_t state;           // ride_state_t
     const workout_t *wo;     // NULL in free ride
     const route_t *route;    // route ride: SIM grade from the route by distance; NULL otherwise
+    uint32_t route_from_m;   // where on the route this ride started (tours)
     bool route_done;         // past its end: flat road
     const ghost_t *ghost;    // best earlier ride on this route, NULL: none
     uint32_t route_finish_s; // ride seconds at the route's end
@@ -173,7 +174,8 @@ typedef struct {
     uint8_t lap;
     bool auto_paused;
     bool route;              // riding a route
-    uint32_t route_dist_m;   // distance on it
+    bool tour;               // ridden in stages: the next ride goes on from here
+    uint32_t route_dist_m;   // distance on it (tours: with the earlier rides)
     uint32_t route_len_m;
     bool route_done;
     bool race;               // racing the best earlier ride on this route
@@ -206,8 +208,9 @@ typedef struct {
 void ride_init(ride_t *r, const ride_config_t *cfg);
 // Start a ride; wo == NULL for free ride. wo must stay valid until the ride ends.
 void ride_start(ride_t *r, const workout_t *wo, uint32_t now_ms, uint32_t utc);
-// Start a route ride (SIM, gears work, grade from the route). route must stay valid until the ride ends.
-void ride_start_route(ride_t *r, const route_t *route, uint32_t now_ms, uint32_t utc);
+// Start a route ride (SIM, gears work, grade from the route) from_m along it (tours, else 0).
+// route must stay valid until the ride ends.
+void ride_start_route(ride_t *r, const route_t *route, uint32_t from_m, uint32_t now_ms, uint32_t utc);
 // Race a best earlier ride on the route (after ride_start_route; g stays valid until the ride ends)
 void ride_set_ghost(ride_t *r, const ghost_t *g);
 void ride_on_metrics(ride_t *r, const metrics_evt_t *e, uint32_t now_ms);

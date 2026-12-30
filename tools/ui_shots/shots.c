@@ -2,6 +2,7 @@
 // feeds it fixed example states and writes one BMP per screen into argv[1].
 // The app/web functions ui.c calls are faked here; the screens are the real ones.
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -27,6 +28,7 @@ void app_post_action(action_t a) {}
 bool app_start_workout(const char *path) { return true; }
 bool app_start_workout_mem(const workout_t *w) { return true; }
 bool app_start_route_mem(const route_t *r) { return true; }
+uint32_t app_tour_m(const char *route_name, const char *tour_start) { return 212400; }
 static route_t g_route;
 static const route_t *g_route_on;  // the ride's route
 const route_t *app_route(void) { return g_route_on; }
@@ -344,6 +346,29 @@ int main(int argc, char **argv)
     g_view.race_gap_s = 14;
     refresh(NULL);
     save("ride-route");
+
+    // A tour of 612 km in stages, 212 km ridden before today
+    char path[128];
+    snprintf(path, sizeof(path), "%s/tour.route", s_out);
+    FILE *f = fopen(path, "w");
+    fprintf(f, "JustRide route 1\nname=Berlin - Munich\nstep_m=50\ntour=2026-12-30T10:00:00Z\n");
+    for (int i = 0; i <= 612000 / 50; i++) {
+        double x = i * 0.05;  // km
+        fprintf(f, "%d\n", (int)(100 * (60 + 0.75 * x + 130 * sin(x / 31) * sin(x / 31) + 25 * sin(x / 1.9) + 9 * sin(x / 0.5))));
+    }
+    fclose(f);
+    open_route_preview(path);
+    save("tour-preview");
+    app_read_route(path, &g_route);
+    g_view.tour = true;
+    g_view.race = false;
+    g_view.route_len_m = route_length_m(&g_route);
+    g_view.route_dist_m = 212400 + 18300;
+    g_view.sum.distance_m = 18300;
+    g_view.base_grade = route_grade(&g_route, g_view.route_dist_m);
+    g_view.grade = g_view.base_grade - 40;
+    refresh(NULL);
+    save("ride-tour");
     g_route_on = NULL;
 
     // Zone ride, HR zone 2: HR above it (orange), the target was lowered
@@ -413,6 +438,13 @@ int main(int argc, char **argv)
     g_view.race_gap_s = 23;
     refresh(NULL);
     save("summary-route");
+    g_view.race = false;
+    g_view.route_done = false;
+    g_view.tour = true;
+    g_view.route_len_m = 612000;
+    g_view.route_dist_m = 212400 + 33420;
+    refresh(NULL);
+    save("summary-tour");
 
     // Start pressed while the NAS pulls a ride file: it finishes first
     g_view = (ride_view_t){.state = RIDE_IDLE};
