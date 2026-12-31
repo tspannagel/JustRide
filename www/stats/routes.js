@@ -274,7 +274,7 @@ export async function showRoutes(riderRides) {
   };
   for (const [i, f] of files.entries()) {
     const body = $('.rt-body', cards[i]);
-    const r = parseRouteText(await api.workout(f.name));
+    const r = parseRouteText(await api.workout(f.name).catch(() => null));
     if (!r) { body.textContent = 'Not a route file this app can read.'; continue; }
     body.className = 'rt-body';
     body.innerHTML = cardBody(r);

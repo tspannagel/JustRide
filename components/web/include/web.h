@@ -11,6 +11,8 @@ void web_init(void);
 void web_start(const settings_t *s);
 // Switches Wi-Fi off; cuts a running transfer at its next chunk.
 void web_stop(void);
+// Control task, every loop: starts the HTTP server again if it failed (internal RAM was short).
+void web_poll(void);
 // A ride wants to start: new requests are refused (503), a running transfer may finish.
 void web_closing(void);
 // A file transfer (download, upload, OTA) is running: bytes so far and in all.

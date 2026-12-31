@@ -5,12 +5,13 @@
   nas/justride_nas.py --device 192.168.1.50    (in Docker: mDNS names don't resolve there)
 
 Serves the web app (/stats/, the same files as on the SD card) and the device's HTTP API
-from a mirror of the device data. A sync job (every --interval seconds, and before a read
-when the last try is older than 15 s) pulls new rides, riders, workouts and plans while the
+from a mirror of the device data. A sync job (every --interval seconds, and right after a
+read when the last try is older than 15 s) pulls new rides, riders, workouts and plans while the
 head unit answers, and pushes the writes made while it didn't. Python standard library only.
 
 Who owns what:
-  rides, summary.csv, bests.csv   the device; the NAS copies them (and drops what the device dropped)
+  rides, summary.csv, bests.csv   the device; the NAS copies them. A file the device no longer has goes to
+                                  <data>/trash/ for 30 days (an SD card swapped or not readable)
   riders (FTP, weight, Max ERG)   the device; while it's off, switching the active rider and editing
                                   a rider are queued here (checked with the device's limits) and sent
                                   in order when it's back; adding or deleting a rider needs the device
@@ -33,6 +34,7 @@ import ipaddress
 import json
 import os
 import re
+import shutil
 import socket
 import tempfile
 import threading
@@ -51,7 +53,8 @@ ZWO_MAX, ROUTE_MAX, PLAN_MAX = 64 * 1024, 256 * 1024, 32 * 1024
 UPLOAD_MAX = 16 * 1024 * 1024  # firmware and web-app files (WWW_MAX_BYTES; a firmware is smaller)
 UPLOAD_S = 180  # the device answers an upload after the last byte (firmware: after checking it)
 LIVE_S = 5  # /api/info asked live (the upload window, the version after a restart)
-FRESH_S = 15  # a read syncs first when the last try is older than this
+FRESH_S = 15  # a read starts a sync when the last try is older than this
+TRASH_DAYS = 30  # files gone from the device are kept this long
 PROBE_S = 10  # /api/info timeout per try
 ERRORS_KEPT = 10
 
@@ -267,6 +270,22 @@ class Store:
         except FileNotFoundError:
             pass
 
+    def trash(self, rel):
+        """Gone from the device's listing: out of the mirror, but recoverable for TRASH_DAYS."""
+        dst = os.path.join(self.data, 'trash', time.strftime('%Y-%m-%d'), rel)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        try:
+            os.replace(self.path(rel), dst)
+        except FileNotFoundError:
+            pass
+
+    def empty_trash(self):
+        root = os.path.join(self.data, 'trash')
+        oldest = time.strftime('%Y-%m-%d', time.localtime(time.time() - TRASH_DAYS * 86400))
+        for day in os.listdir(root) if os.path.isdir(root) else []:
+            if day < oldest:
+                shutil.rmtree(os.path.join(root, day), ignore_errors=True)
+
     def files(self, sub):
         """Files under mirror/<sub>, as rel paths."""
         root = self.path(sub)
@@ -329,7 +348,9 @@ class Store:
 class Sync:
     def __init__(self, store, device):
         self.store, self.dev = store, device
-        self.lock = threading.RLock()  # mirror, outbox and state changes (short; never held for a sync)
+        self.lock = threading.RLock()  # mirror, outbox and state changes (short; never held for a device request)
+        self.write_lock = threading.Lock()  # web app writes, one after the other; taken before `lock`
+        self.touched = set()  # rels written on the device since this round began: its listing may be older
         self.sync_lock = threading.Lock()  # one sync at a time
         self.wake = threading.Event()
         st = store.state
@@ -369,6 +390,8 @@ class Sync:
         try:
             st = self.store.state
             st['last_try'] = time.time()
+            with self.lock:
+                self.touched.clear()
             try:
                 status, body = self.probe()
                 if status != 200:
@@ -395,9 +418,14 @@ class Sync:
             self.sync_lock.release()
 
     def fresh(self, wait=False):
-        """Before a read: sync if the last try is old (offline: at most one try per FRESH_S)."""
-        if time.time() - self.store.state['last_try'] > FRESH_S:
-            self.run_once(wait)
+        """Before a read: start a sync if the last try is old. The answer comes from the mirror at once:
+        a round can take minutes (new rides) or run into timeouts. wait: nothing mirrored yet."""
+        if time.time() - self.store.state['last_try'] <= FRESH_S:
+            return
+        if wait:
+            self.run_once()
+        elif not self.sync_lock.locked():
+            self.wake.set()
 
     def loop(self, interval):
         while True:
@@ -474,8 +502,12 @@ class Sync:
         if status != 200:
             raise DeviceError(f'/api/users: {status}')
         users = json.loads(body)
+        if not users:  # there is always a rider: its settings.json couldn't be read
+            raise DeviceError('/api/users: empty')
         with self.lock:
-            s.write('users.json', body)
+            if 'users.json' not in self.touched:
+                s.write('users.json', body)
+            s.empty_trash()
 
         # Workouts and plans first: small, and what the builder and the plan need; rides can take a while
         status, body = self.dev.request('GET', '/api/workouts')
@@ -492,7 +524,7 @@ class Sync:
                 continue
             status, body = self.dev.request('GET', '/' + rel)
             with self.lock:
-                if rel in s.outbox:
+                if rel in s.outbox or rel in self.touched:
                     continue  # written meanwhile
                 if status == 200:
                     if sha(body) != sha(s.read(rel)):
@@ -533,15 +565,18 @@ class Sync:
                     raise
                 continue
             with self.lock:
-                if status == 200 and rel not in s.outbox:
+                if status == 200 and len(body) != meta[0]:
+                    # Cut off by an SD error, or it grew since the listing: next round again
+                    print(f'{rel}: {len(body)} bytes instead of {meta[0]}, not taken', flush=True)
+                elif status == 200 and rel not in s.outbox and rel not in self.touched:
                     s.write(rel, body)
                     s.state['meta'][rel] = meta
                     if track_base:
                         s.state['base'][rel] = sha(body)
         with self.lock:
             for rel in s.files(sub):
-                if rel not in listed and rel not in s.outbox:
-                    s.delete(rel)
+                if rel not in listed and rel not in s.outbox and rel not in self.touched:
+                    s.trash(rel)
                     s.state['meta'].pop(rel, None)
                     s.state['base'].pop(rel, None)
 
@@ -649,14 +684,57 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def write_through(self, rel, body):
         """A workout or plan write: to the device if it answers (its checks and errors apply),
         else into the mirror and the outbox."""
+        with self.sync.write_lock:
+            status, msg = self._write_through(rel, body)
+        self.send(status, msg)
+
+    def _post_riders(self, body):
         s = self.sync
         with s.lock:
-            if s.online and not s.store.outbox:
-                try:
-                    status, msg = s.dev.request(self.command, '/' + rel, body, timeout=10)
-                except DeviceError as e:
+            direct = s.online and not s.store.state['riders']
+            s.touched.add('users.json')
+        if direct:
+            try:
+                status, out = s.dev.request('POST', '/api/users', body)
+            except DeviceError as e:
+                with s.lock:
                     s.offline(str(e))
-                else:
+            else:
+                with s.lock:
+                    s.touched.add('users.json')  # again: a round may have begun meanwhile
+                    if status == 200:
+                        s.store.write('users.json', out)
+                        s.store.save()
+                return status, out
+        # Off (or older changes still waiting): check like the device, queue, answer with the new list
+        with s.lock:
+            users = s.store.users()
+            if users is None:
+                return 503, b'No data yet: the NAS has not reached the head unit'
+            try:
+                action = rider_action(body)
+                users = apply_rider_action(users, action)
+            except ValueError as e:
+                return 503 if 'head unit is off' in str(e) else 400, str(e).encode()
+            s.store.queue_rider(action)
+            s.store.save()
+        s.wake.set()
+        return 200, json.dumps(users).encode()
+
+    def _write_through(self, rel, body):
+        s = self.sync
+        with s.lock:
+            direct = s.online and not s.store.outbox
+            s.touched.add(rel)
+        if direct:
+            try:
+                status, msg = s.dev.request(self.command, '/' + rel, body, timeout=10)
+            except DeviceError as e:
+                with s.lock:
+                    s.offline(str(e))
+            else:
+                with s.lock:
+                    s.touched.add(rel)  # again: a round may have begun meanwhile
                     if 200 <= status < 300:
                         if body is None:
                             s.store.delete(rel)
@@ -668,9 +746,10 @@ class Handler(http.server.BaseHTTPRequestHandler):
                         s.store.save()
                     elif status == 404 and body is None:
                         s.store.delete(rel)  # deleted on the device already
-                    return self.send(status, msg)
+                return status, msg
+        with s.lock:
             if body is None and s.store.read(rel) is None:
-                return self.send(404, b'not found')
+                return 404, b'not found'
             if body is None:
                 s.store.delete(rel)
             else:
@@ -678,7 +757,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             s.store.queue('delete' if body is None else 'put', rel, body)
             s.store.save()
         s.wake.set()
-        self.send(200, b'queued: the head unit gets it when it is on')
+        return 200, b'queued: the head unit gets it when it is on'
 
     def route(self):
         self.unread = int(self.headers.get('Content-Length') or 0) if self.command in ('POST', 'DELETE') else 0
@@ -735,30 +814,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 return self.send_json(users) if users is not None else self.send(
                     503, b'No data yet: the NAS has not reached the head unit')
             if self.command == 'POST':
-                with s.lock:
-                    if s.online and not s.store.state['riders']:
-                        try:
-                            status, out = s.dev.request('POST', path, body)
-                        except DeviceError as e:
-                            s.offline(str(e))
-                        else:
-                            if status == 200:
-                                s.store.write('users.json', out)
-                                s.store.save()
-                            return self.send(status, out, 'application/json' if status == 200 else 'text/plain')
-                    # Off (or older changes still waiting): check like the device, queue, answer with the new list
-                    users = s.store.users()
-                    if users is None:
-                        return self.send(503, b'No data yet: the NAS has not reached the head unit')
-                    try:
-                        action = rider_action(body)
-                        users = apply_rider_action(users, action)
-                    except ValueError as e:
-                        return self.send(503 if 'head unit is off' in str(e) else 400, str(e).encode())
-                    s.store.queue_rider(action)
-                    s.store.save()
-                s.wake.set()
-                return self.send_json(users)
+                with s.write_lock:
+                    status, out = self._post_riders(body)
+                return self.send(status, out, 'application/json' if status == 200 else 'text/plain')
         if path == '/api/rides' and get:
             s.fresh()
             with s.lock:

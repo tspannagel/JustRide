@@ -83,3 +83,7 @@ CONFIG_BT_CTRL_BLE_MAX_ACT=10
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384
 CONFIG_LWIP_TCP_WND_DEFAULT=11520
 CONFIG_LWIP_TCP_RECVMBOX_SIZE=12
+
+# Tasks share the SD card (web server, screen, control task): FatFs refuses to remove, rename or
+# rewrite a file someone has open, which otherwise can damage the file system. Open files + folders.
+CONFIG_FATFS_FS_LOCK=16

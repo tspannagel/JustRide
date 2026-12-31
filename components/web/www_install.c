@@ -14,6 +14,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "mbedtls/sha256.h"
+#include "sdfile.h"
 #include "web.h"
 #include "wwwpack.h"
 
@@ -41,8 +42,7 @@ static bool write_file(const char *path, const void *data, size_t n)
     bool ok = fwrite(data, 1, n, f) == n;
     ok = fclose(f) == 0 && ok;
     if (ok) {
-        remove(path);  // FAT: rename doesn't replace
-        ok = rename(tmp, path) == 0;
+        ok = sdfile_replace(tmp, path);
     } else {
         remove(tmp);
     }

@@ -34,8 +34,11 @@ typedef struct {
 } settings_t;
 
 // Defaults for anything missing or invalid. Writes settings.json if it doesn't
-// exist (or lacks an AP password); a file that isn't valid JSON is left untouched.
+// exist (or lacks an AP password); a file that isn't valid JSON is left untouched
+// (the first settings_save() keeps it as settings-old.json).
 void settings_load(settings_t *s);
+// False if not saved, also when settings_load() couldn't read an existing file (SD error):
+// its riders and Wi-Fi settings must not be replaced by defaults.
 bool settings_save(const settings_t *s);
 
 // Only the riders from settings.json (for the web server; no defaults, never writes).

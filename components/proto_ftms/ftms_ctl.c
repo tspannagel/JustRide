@@ -3,6 +3,11 @@
 #include <string.h>
 #include "proto_ftms.h"
 
+control_cmd_t ftms_ctl_fresh(const control_cmd_t *desired, uint32_t age_ms)
+{
+    return age_ms <= FTMS_CTL_STALE_MS ? *desired : (control_cmd_t){.kind = CMD_RESISTANCE, .level = 0};
+}
+
 void ftms_ctl_init(ftms_ctl_t *c)
 {
     memset(c, 0, sizeof(*c));
@@ -13,6 +18,7 @@ void ftms_ctl_on_connected(ftms_ctl_t *c)
 {
     c->stage = FTMS_CTL_NEED_CONTROL;
     c->in_flight = c->have_acked = c->retry_pending = false;
+    c->rejects = 0;
 }
 
 void ftms_ctl_on_lost(ftms_ctl_t *c)
@@ -63,6 +69,8 @@ ftms_ctl_resp_t ftms_ctl_on_response(ftms_ctl_t *c, uint8_t op, uint8_t result, 
     }
     c->acked = c->sent;
     c->have_acked = ok || op != FTMS_OP_TARGET_RESISTANCE;
+    c->rejects = ok ? 0 : (uint8_t)(c->rejects < 5 ? c->rejects + 1 : 5);
+    c->reject_ms = now_ms;
     return ok ? FTMS_CTL_RESP_OK : FTMS_CTL_RESP_REJECTED;
 }
 
@@ -71,6 +79,16 @@ static bool same_cmd(const control_cmd_t *a, const control_cmd_t *b)
 {
     return a->kind == b->kind && a->target_w == b->target_w && a->grade == b->grade && a->crr == b->crr &&
            a->cw == b->cw && a->level == b->level;
+}
+
+// A rejected command is due again (it may have failed only for a moment)
+static bool reject_due(const ftms_ctl_t *c, uint32_t now_ms)
+{
+    if (c->rejects == 0) {
+        return false;
+    }
+    uint32_t wait = (uint32_t)FTMS_CTL_RETRY_MS << (c->rejects - 1);
+    return now_ms - c->reject_ms >= (wait < FTMS_CTL_REJECT_MAX_MS ? wait : FTMS_CTL_REJECT_MAX_MS);
 }
 
 static size_t encode(const control_cmd_t *c, uint8_t *buf)
@@ -117,7 +135,7 @@ size_t ftms_ctl_step(ftms_ctl_t *c, const control_cmd_t *desired, uint32_t now_m
         len = ftms_cp_request_control(buf);
     } else if (c->stage == FTMS_CTL_NEED_START) {
         len = ftms_cp_start(buf);
-    } else if (!c->have_acked || !same_cmd(&cmd, &c->acked)) {
+    } else if (!c->have_acked || !same_cmd(&cmd, &c->acked) || reject_due(c, now_ms)) {
         if (cmd.kind == CMD_SIM && now_ms - c->last_sim_ms < FTMS_CTL_MIN_SIM_GAP_MS) {
             return 0;
         }

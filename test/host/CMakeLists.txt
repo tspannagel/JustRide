@@ -54,6 +54,13 @@ jr_test(ghost ${C}/route/ghost.c)
 include_directories(${C}/wwwpack/include)
 jr_test(wwwpack ${C}/wwwpack/wwwpack.c)
 
+# recorder.c itself, with the few ESP-IDF headers it needs from stubs/
+include_directories(${C}/sdfile/include)
+jr_test(recorder ${C}/recorder/recorder.c ${C}/recorder/csv.c ${C}/recorder/fit.c ${C}/sdfile/sdfile.c
+    ${C}/metrics/metrics.c ${C}/route/ghost.c)
+target_include_directories(test_recorder PRIVATE stubs)
+target_compile_definitions(test_recorder PRIVATE _GNU_SOURCE RIDES_DIR="sd")
+
 # tools/zwo_check: the firmware's .zwo parser as a CLI (used by tools/mcp_server.py)
 add_executable(zwo_check ${CMAKE_CURRENT_SOURCE_DIR}/../../tools/zwo_check.c ${C}/workout/zwo.c ${C}/workout/workout.c)
 target_link_libraries(zwo_check m)

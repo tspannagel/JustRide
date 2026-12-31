@@ -1,20 +1,27 @@
 #include "settings.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include "bsp.h"
 #include "cJSON.h"
 #include "esp_log.h"
 #include "esp_random.h"
+#include "sdfile.h"
 
 static const char *TAG = "settings";
 
 #define DIR BSP_SD_MOUNT "/config"
 #define SETTINGS_PATH DIR "/settings.json"
 #define GEARS_PATH DIR "/gears.json"
+#define OLD_PATH DIR "/settings-old.json"
 #define MAX_JSON 4096
+
+// How settings_load() found the file: decides what settings_save() may replace
+static enum { FILE_OK, FILE_UNREADABLE, FILE_INVALID } s_file;
 
 static char *read_text(const char *path)
 {
@@ -29,6 +36,33 @@ static char *read_text(const char *path)
         buf[n] = 0;
     }
     return buf;
+}
+
+// read_text(), telling a missing file (*missing) from one the card failed to deliver (NULL, not
+// missing). A bad moment of the card is tried again.
+static char *read_checked(const char *path, bool *missing)
+{
+    for (int i = 0; i < 3; i++) {
+        errno = 0;
+        FILE *f = fopen(path, "rb");
+        *missing = !f && errno == ENOENT;
+        if (*missing) {
+            return NULL;
+        }
+        char *buf = f ? malloc(MAX_JSON + 1) : NULL;
+        size_t n = buf ? fread(buf, 1, MAX_JSON, f) : 0;
+        bool ok = buf && !ferror(f);
+        if (f) {
+            fclose(f);
+        }
+        if (ok) {
+            buf[n] = 0;
+            return buf;
+        }
+        free(buf);
+        usleep(200000);
+    }
+    return NULL;
 }
 
 static int get_int(const cJSON *o, const char *key, int def, int lo, int hi)
@@ -227,14 +261,16 @@ void settings_load(settings_t *s)
     s->cw = 51;
     strcpy(s->tz, "UTC0");
 
-    char *text = read_text(SETTINGS_PATH);
-    if (!text) {
-        text = read_text(SETTINGS_PATH ".tmp");  // power cut between remove and rename in settings_save
+    if (bsp_sd_mounted()) {
+        sdfile_restore(SETTINGS_PATH);  // power cut between remove and rename in settings_save
     }
-    bool exists = text != NULL;
+    bool missing;
+    char *text = read_checked(SETTINGS_PATH, &missing);
+    bool exists = !missing;
     cJSON *root = text ? cJSON_Parse(text) : NULL;
-    free(text);
     bool valid = root != NULL;
+    s_file = !exists || valid ? FILE_OK : text ? FILE_INVALID : FILE_UNREADABLE;
+    free(text);
     if (root) {
         load_users(s, root);
         if (s->n_users == 0) {
@@ -258,7 +294,8 @@ void settings_load(settings_t *s)
         cJSON_Delete(root);
     } else if (exists) {
         // Never overwrite a file the user is editing: a typo would erase their Wi-Fi settings
-        ESP_LOGE(TAG, "settings.json is not valid JSON; using defaults, file left unchanged");
+        ESP_LOGE(TAG, "settings.json %s; using defaults, file left unchanged",
+                 s_file == FILE_INVALID ? "is not valid JSON" : "can't be read (SD error)");
     }
     if (s->n_users == 0) {  // no or invalid settings.json
         user_defaults(&s->users[0], s->next_id++, "Rider");
@@ -278,6 +315,11 @@ void settings_load(settings_t *s)
 
 bool settings_save(const settings_t *s)
 {
+    if (s_file == FILE_UNREADABLE) {
+        // The real riders and Wi-Fi settings are on the card, s started from defaults
+        ESP_LOGE(TAG, "not saved: settings.json couldn't be read at start-up. Restart the device");
+        return false;
+    }
     mkdir(DIR, 0775);
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "user", s->users[s->user].id);
@@ -316,8 +358,12 @@ bool settings_save(const settings_t *s)
     }
     free(text);
     if (ok) {
-        remove(SETTINGS_PATH);
-        ok = rename(SETTINGS_PATH ".tmp", SETTINGS_PATH) == 0;
+        if (s_file == FILE_INVALID) {  // e.g. a typo: keep the user's file next to the new one
+            remove(OLD_PATH);
+            rename(SETTINGS_PATH, OLD_PATH);
+            s_file = FILE_OK;
+        }
+        ok = sdfile_replace(SETTINGS_PATH ".tmp", SETTINGS_PATH);
     }
     if (!ok) {
         ESP_LOGW(TAG, "saving settings failed");

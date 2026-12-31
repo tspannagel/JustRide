@@ -14,7 +14,14 @@ const S = { users: [], user: null, rides: [], bests: [], pmc: null, view: null, 
 
 async function loadUser(u) {
   S.user = u;
-  const [sum, best] = await Promise.all([api.text(`/rides/${u.id}/summary.csv`), api.text(`/rides/${u.id}/bests.csv`)]);
+  let sum = null, best = null;
+  S.ridesOk = true;
+  try {
+    [sum, best] = await Promise.all([api.text(`/rides/${u.id}/summary.csv`), api.text(`/rides/${u.id}/bests.csv`)]);
+  } catch (err) {
+    S.ridesOk = false;  // not "no rides yet": the plan stays as it is (syncPlan)
+    toast(`Could not read the rides (${err.message}). Reload the page to try again.`, 'bad');
+  }
   // Older firmware could append a recovered ride twice: keep the first row per key
   S.rides = unique(parseCsv(sum, SUMMARY_T), (r) => r.ride_id).sort((a, b) => (b.start_utc || 0) - (a.start_utc || 0));
   S.bests = unique(parseCsv(best, BESTS_T), (b) => `${b.ride_id} ${b.duration_s}`);
@@ -30,7 +37,7 @@ function unique(rows, key) {
 function ctx() {
   const ftp = S.user.ftp_w || S.rides.find((r) => r.ftp_w)?.ftp_w || null;
   const tsb = S.pmc?.tsb.length ? S.pmc.tsb[S.pmc.tsb.length - 1] : null;
-  return { userId: S.user.id, rides: S.rides, ftp, ftpKnown: S.user.ftp_known !== false, tsb, best: bestsSince(90),
+  return { userId: S.user.id, rides: S.rides, ridesOk: S.ridesOk, ftp, ftpKnown: S.user.ftp_known !== false, tsb, best: bestsSince(90),
     weight: S.user.weight_kg || S.rides.find((r) => r.weight_kg)?.weight_kg, maxHr: S.user.max_hr };
 }
 
@@ -181,7 +188,11 @@ async function rideDetail(id) {
   $('#ride-when').textContent = `${fmt.date(s.start_utc)} ${fmt.time(s.start_utc)}`;
   $('#ride-dl').href = `/rides/${S.user.id}/${encodeURIComponent(id)}.fit`;
   $('#ride-charts').innerHTML = '<div class="skeleton" style="height:300px"></div>';
-  const pts = parseCsv(await api.text(`/rides/${S.user.id}/${encodeURIComponent(id)}.csv`), RIDE_T);
+  let csv = null;
+  try {
+    csv = await api.text(`/rides/${S.user.id}/${encodeURIComponent(id)}.csv`);
+  } catch (err) { toast(`Could not read this ride: ${err.message}`, 'bad'); }
+  const pts = parseCsv(csv, RIDE_T);
 
   // Aerobic decoupling: power per heartbeat, first half vs second half
   const half = pts.length / 2;

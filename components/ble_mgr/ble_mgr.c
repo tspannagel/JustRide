@@ -65,6 +65,7 @@ static bool cooling(const ble_addr_t *a)
 }
 static int s_fails;
 static struct ble_npl_callout s_rescan;  // runs on the host task, like every other callback here
+static struct ble_npl_callout s_cool_end;  // the last skipped device may be tried again
 static struct ble_npl_event s_user_ev, s_forget_ev, s_hold_ev;
 static bool s_started;
 static volatile bool s_hold_req;  // ble_mgr_scan_hold(), any task
@@ -186,6 +187,18 @@ static void start_scan(void)
 
 static void rescan_cb(struct ble_npl_event *ev) { start_scan(); }
 
+// A scan reports each device once (duplicate filter) and runs until something connects. When a
+// device that was passed over may connect now, only a new scan reports it again.
+static void restart_scan(void)
+{
+    if (!s_connecting && ble_gap_disc_active()) {
+        ble_gap_disc_cancel();
+    }
+    start_scan();
+}
+
+static void cool_end_cb(struct ble_npl_event *ev) { restart_scan(); }
+
 static void schedule_rescan(void)
 {
     int delay_s = s_fails < 5 ? 1 << s_fails : BACKOFF_MAX_S;
@@ -213,8 +226,7 @@ void ble_mgr_dump(bool on)
 {
     s_dump = on;
     if (on && ble_gap_disc_active()) {
-        ble_gap_disc_cancel();  // restart so the duplicate filter reports every device again
-        start_scan();
+        restart_scan();
     }
 }
 
@@ -270,14 +282,22 @@ static void fail_link(link_t *l, const char *why)
     s_cool[s_cool_next].addr = l->addr;
     s_cool[s_cool_next].until = (xTaskGetTickCount() + pdMS_TO_TICKS(COOLDOWN_MS)) | 1;  // 0 = free slot
     s_cool_next = (s_cool_next + 1) % MAX_COOL;
+    ble_npl_callout_reset(&s_cool_end, ble_npl_time_ms_to_ticks32(COOLDOWN_MS + 500));
     ble_gap_terminate(l->conn, BLE_ERR_REM_USER_CONN_TERM);
+}
+
+// The link a GATT callback belongs to. NULL if it's gone: a link that drops during setup fails its
+// running procedure first and disconnects right after. That's a weak signal, not a device to skip.
+static link_t *proc_link(uint16_t conn, const struct ble_gatt_error *err)
+{
+    return err->status == BLE_HS_ENOTCONN ? NULL : link_by_conn(conn);
 }
 
 // The expected service is missing (e.g. after a firmware update): log what the device
 // offers so the driver can be fixed from the log, then give up on it.
 static int on_any_svc(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_svc *svc, void *arg)
 {
-    link_t *l = link_by_conn(conn);
+    link_t *l = proc_link(conn, err);
     if (!l) {
         return 0;
     }
@@ -293,7 +313,7 @@ static int on_any_svc(uint16_t conn, const struct ble_gatt_error *err, const str
 
 static int on_cccd_written(uint16_t conn, const struct ble_gatt_error *err, struct ble_gatt_attr *attr, void *arg)
 {
-    link_t *l = link_by_conn(conn);
+    link_t *l = proc_link(conn, err);
     if (!l) {
         return 0;
     }
@@ -309,7 +329,7 @@ static int on_cccd_written(uint16_t conn, const struct ble_gatt_error *err, stru
 static int on_dsc(uint16_t conn, const struct ble_gatt_error *err, uint16_t chr_val, const struct ble_gatt_dsc *dsc,
                   void *arg)
 {
-    link_t *l = link_by_conn(conn);
+    link_t *l = proc_link(conn, err);
     if (!l) {
         return 0;
     }
@@ -360,7 +380,7 @@ static void subscribe_next(link_t *l)
 
 static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_chr *chr, void *arg)
 {
-    link_t *l = link_by_conn(conn);
+    link_t *l = proc_link(conn, err);
     if (!l) {
         return 0;
     }
@@ -404,7 +424,7 @@ static int on_chr(uint16_t conn, const struct ble_gatt_error *err, const struct 
 
 static int on_svc(uint16_t conn, const struct ble_gatt_error *err, const struct ble_gatt_svc *svc, void *arg)
 {
-    link_t *l = link_by_conn(conn);
+    link_t *l = proc_link(conn, err);
     if (!l) {
         return 0;
     }
@@ -433,7 +453,7 @@ static int on_svc(uint16_t conn, const struct ble_gatt_error *err, const struct 
 // 30 s GATT timeout on the Zwift Ride.
 static int on_mtu(uint16_t conn, const struct ble_gatt_error *err, uint16_t mtu, void *arg)
 {
-    link_t *l = link_by_conn(conn);
+    link_t *l = proc_link(conn, err);
     if (!l) {
         return 0;
     }
@@ -496,6 +516,7 @@ static int gap_event(struct ble_gap_event *ev, void *arg)
             l->drv->on_disconnect(l->conn);
             if (was_ready) {
                 post_device(DEV_LOST, l->drv->role);
+                s_fails = 0;  // it worked: look for it again soon, whatever another device's failures added
             } else {
                 s_fails++;
             }
@@ -569,6 +590,7 @@ static void forget_cb(struct ble_npl_event *ev)
         nvs_close(h);
     }
     disconnect_all(false);
+    restart_scan();
 }
 
 static void user_cb(struct ble_npl_event *ev)
@@ -581,7 +603,7 @@ static void user_cb(struct ble_npl_event *ev)
         s_user_gen++;
         ESP_LOGI(TAG, "user %s", s_user);
         disconnect_all(true);
-        start_scan();
+        restart_scan();
     }
 }
 
@@ -661,6 +683,7 @@ void ble_mgr_start(const ble_drv_t *const *drivers, int n, const ble_server_t *s
         server->init();  // services must be registered before the host starts
     }
     ble_npl_callout_init(&s_rescan, nimble_port_get_dflt_eventq(), rescan_cb, NULL);
+    ble_npl_callout_init(&s_cool_end, nimble_port_get_dflt_eventq(), cool_end_cb, NULL);
     ble_npl_event_init(&s_user_ev, user_cb, NULL);
     ble_npl_event_init(&s_forget_ev, forget_cb, NULL);
     ble_npl_event_init(&s_hold_ev, hold_cb, NULL);

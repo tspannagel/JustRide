@@ -68,6 +68,7 @@ static const char *TAG = "bsp";
 
 #define BEEP_MIN_MS 10
 #define BEEP_MAX_MS 1000
+#define BEEP_RETRY_MS 50
 
 static i2c_master_bus_handle_t s_i2c;
 static i2c_master_dev_handle_t s_exio;
@@ -155,7 +156,12 @@ esp_err_t bsp_backlight_pwm(uint8_t duty)
     return err;
 }
 
-static void beep_off(void *arg) { exio_set(CH32_BUZZER, 0); }
+static void beep_off(void *arg)
+{
+    if (exio_set(CH32_BUZZER, 0) != ESP_OK) {
+        esp_timer_start_once(s_beep_timer, BEEP_RETRY_MS * 1000);  // never leave it on
+    }
+}
 
 void bsp_beep(uint32_t ms)
 {
@@ -424,9 +430,10 @@ bool bsp_sd_list(const char *rel_dir, bool (*cb)(const bsp_dirent_t *e, void *ct
     snprintf(path, sizeof(path), "%u:/%s", (unsigned)ff_diskio_get_pdrv_card(s_card), rel_dir);
     FF_DIR *d = malloc(sizeof(*d));
     FILINFO *fi = malloc(sizeof(*fi));
-    bool ok = d && fi && f_opendir(d, path) == FR_OK;
-    if (ok) {
-        while (f_readdir(d, fi) == FR_OK && fi->fname[0]) {
+    FRESULT r = d && fi ? f_opendir(d, path) : FR_NOT_ENOUGH_CORE;
+    bool ok = r == FR_OK || r == FR_NO_PATH;
+    if (r == FR_OK) {
+        while ((ok = (r = f_readdir(d, fi)) == FR_OK) && fi->fname[0]) {
             // As vfs_fat_stat() converts it, so listings keep the times clients already saw
             struct tm tm = {.tm_mday = fi->fdate & 0x1f, .tm_mon = ((fi->fdate >> 5) & 0xf) - 1,
                             .tm_year = (fi->fdate >> 9) + 80, .tm_sec = (fi->ftime & 0x1f) * 2,
@@ -438,6 +445,9 @@ bool bsp_sd_list(const char *rel_dir, bool (*cb)(const bsp_dirent_t *e, void *ct
             }
         }
         f_closedir(d);
+    }
+    if (!ok) {
+        ESP_LOGE(TAG, "listing %s failed (%d)", rel_dir, r);
     }
     free(d);
     free(fi);

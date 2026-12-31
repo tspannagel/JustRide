@@ -8,7 +8,9 @@
 #include "ghost.h"
 #include "metrics.h"
 
+#ifndef RIDES_DIR  // host tests use a local folder
 #define RIDES_DIR "/sdcard/rides"
+#endif
 #define RECORDER_MAX_S (8 * 3600)
 #define RECORDER_MIN_S 60  // shorter rides are discarded
 
@@ -24,6 +26,7 @@ typedef struct {
 
 void recorder_init(void);
 bool recorder_start(uint32_t start_utc, const rec_info_t *info);
+// Writes to the SD card every 10 s (can stall for a moment): call it without the app lock.
 void recorder_add(const ride_sample_t *s);
 // Writes FIT, summary and bests. Returns false if nothing was saved.
 // bests: the ride's best efforts (metrics_bests), also when the SD card failed;
@@ -40,5 +43,8 @@ bool recorder_redate(int64_t delta_s, int32_t utc_offset_s);
 bool recorder_find_ghost(const char *user_id, const char *route_name, uint32_t len_m, ghost_t *g);
 // Metres the rider has covered on a tour so far (route.h), from summary.csv
 uint32_t recorder_tour_m(const char *user_id, const char *route_name, const char *tour_start);
-// At boot: finish a ride that was interrupted by a crash or power loss.
+// At boot: finish a ride that was interrupted by a crash or power loss. If the card can't be
+// read, the ride's files stay as they are for another try.
 void recorder_recover(void);
+// Before a new ride (it takes over the journal): try an unread recovery once more.
+void recorder_recover_retry(void);
