@@ -15,6 +15,7 @@
 #include "esp_event.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "esp_netif.h"
 #include "esp_netif_sntp.h"
 #include "esp_sntp.h"
@@ -1096,7 +1097,12 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             esp_timer_start_once(s_fallback, LOCK_BUSY_US);
         }
         wifi_ap_record_t ap;
-        ESP_LOGI(TAG, "got IP %s (signal %d dBm)", s_ip, esp_wifi_sta_get_ap_info(&ap) == ESP_OK ? ap.rssi : 0);
+        if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) {  // which access point: router or repeater
+            ESP_LOGI(TAG, "got IP %s (signal %d dBm, channel %u, AP " MACSTR ")", s_ip, ap.rssi, ap.primary,
+                     MAC2STR(ap.bssid));
+        } else {
+            ESP_LOGI(TAG, "got IP %s", s_ip);
+        }
         // Time from the router first (home routers usually serve NTP and work
         // without internet), pool.ntp.org second. Start now that DNS and a route exist.
         if (s_sntp) {
@@ -1147,6 +1153,12 @@ void web_start(const settings_t *s)
         // WPA3 routers often require SAE hash-to-element; without it auth fails (reason 202)
         sta.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
         sta.sta.pmf_cfg.capable = true;
+        // Strongest access point of this name, not the first one found: the default fast scan
+        // goes channel 1 upwards and joins the first match, so with a repeater on a lower fixed
+        // channel the head unit sat on the repeater at 6 Mbit/s next to the router (2026-12-16).
+        // A full scan adds about 1-2 s to joining.
+        sta.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
+        sta.sta.sort_method = WIFI_CONNECT_AP_BY_SIGNAL;
         // Length only, never the password: catches stray spaces or a truncated value
         ESP_LOGI(TAG, "connecting to \"%.32s\" (password %u characters)", s->wifi_ssid,
                  (unsigned)strlen(s->wifi_pass));
@@ -1209,15 +1221,25 @@ void web_scan_print(void)
         return;
     }
     esp_wifi_set_mode(WIFI_MODE_STA);
-    esp_wifi_start();
+    esp_err_t err = esp_wifi_start();
     wifi_ap_record_t recs[20];
     uint16_t n = sizeof(recs) / sizeof(recs[0]);
-    if (esp_wifi_scan_start(NULL, true) == ESP_OK && esp_wifi_scan_get_ap_records(&n, recs) == ESP_OK) {
+    if (err == ESP_OK) {
+        err = esp_wifi_scan_start(NULL, true);
+    }
+    if (err == ESP_OK) {
+        err = esp_wifi_scan_get_ap_records(&n, recs);
+    }
+    if (err != ESP_OK) {
+        printf("scan failed: %s\n", esp_err_to_name(err));
+    } else {
+        // Strongest first (the driver sorts); the BSSID tells router and repeater apart
         for (uint16_t i = 0; i < n; i++) {
             unsigned a = recs[i].authmode;
-            printf("%-32.32s %4d dBm  ch %2u  %s\n", (const char *)recs[i].ssid, recs[i].rssi, recs[i].primary,
-                   a < sizeof(auth) / sizeof(auth[0]) ? auth[a] : "?");
+            printf("%-32.32s %4d dBm  ch %2u  " MACSTR "  %s\n", (const char *)recs[i].ssid, recs[i].rssi,
+                   recs[i].primary, MAC2STR(recs[i].bssid), a < sizeof(auth) / sizeof(auth[0]) ? auth[a] : "?");
         }
+        printf("%u networks\n", n);
     }
     esp_wifi_stop();
     xSemaphoreGive(s_lock);
