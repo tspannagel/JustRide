@@ -24,6 +24,18 @@ static bool parse_int(const char *s, long lo, long hi, long *out)
     return true;
 }
 
+// "YYYY-MM-DDTHH:MM:SSZ", digits only checked by place: it's compared as text
+static bool is_utc(const char *s)
+{
+    static const char form[] = "0000-00-00T00:00:00Z";
+    for (size_t i = 0; i < sizeof(form); i++) {
+        if (form[i] == '0' ? s[i] < '0' || s[i] > '9' : s[i] != form[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool route_parse_line(route_parser_t *p, const char *line)
 {
     if (p->bad) {
@@ -56,6 +68,13 @@ bool route_parse_line(route_parser_t *p, const char *line)
     } else if (strncmp(buf, "step_m=", 7) == 0) {
         p->bad = r->n > 0 || !parse_int(buf + 7, ROUTE_STEP_MIN_M, ROUTE_STEP_MAX_M, &v);
         r->step_m = (uint16_t)(p->bad ? 0 : v);
+    } else if (strncmp(buf, "tour=", 5) == 0) {
+        p->bad = !is_utc(buf + 5);
+        if (!p->bad) {
+            memcpy(r->tour, buf + 5, sizeof(r->tour));
+        }
+    } else if (strncmp(buf, "geo=", 4) == 0) {
+        // the track for the web app's map
     } else if (r->step_m && r->n < ROUTE_MAX_PTS && parse_int(buf, ROUTE_ELE_MIN_CM, ROUTE_ELE_MAX_CM, &v)) {
         r->ele_cm[r->n++] = (int32_t)v;
     } else {

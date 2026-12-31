@@ -60,10 +60,24 @@ static void test_summary_row(void)
     CHECK(!ghost_summary_row("2026-10-30_1802,x,60", &r));
 }
 
+static void test_tour_ride_m(void)
+{
+    const char *start = "2026-12-30T10:00:00Z";
+    ghost_summary_t r;
+    CHECK(ghost_summary_row("2026-12-30_1802,2026-12-30T17:02:00Z,1834,1820,\"Berlin - Rome\",250,231,240,"
+                            "0.960,28.1,424,151,171,88.2,30.125,0.1.0,75,185\n", &r));
+    CHECK_EQ(tour_ride_m(&r, "Berlin - Rome", start), 30125);
+    CHECK_EQ(tour_ride_m(&r, "Berlin", start), 0);
+    CHECK_EQ(tour_ride_m(&r, "Berlin - Rome", "2026-12-31T00:00:00Z"), 0);  // started again since
+    strcpy(r.start_utc, "1970-01-01T00:03:10Z");  // the clock wasn't set
+    CHECK_EQ(tour_ride_m(&r, "Berlin - Rome", start), 30125);
+}
+
 int main(void)
 {
     test_distance_and_time();
     test_full();
     test_summary_row();
+    test_tour_ride_m();
     return test_summary("ghost");
 }

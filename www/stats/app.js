@@ -59,7 +59,7 @@ const VIEWS = {
   rides: { title: 'Rides', render: rides },
   power: { title: 'Power', render: power },
   workouts: { title: 'Workouts', render: () => showWorkouts() },
-  routes: { title: 'Routes', render: () => showRoutes() },
+  routes: { title: 'Routes', render: () => showRoutes(S.rides) },
   plan: { title: 'Plan', render: () => showPlan(S.user, S.rides, riderLabel()) },
   riders: { title: 'Riders', render: () => showRiders(S.users) },
   device: { title: 'Device', render: device },
