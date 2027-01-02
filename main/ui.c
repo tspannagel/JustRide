@@ -80,7 +80,7 @@ LV_FONT_DECLARE(font_icons_18);
 
 static lv_style_t st_screen, st_card, st_btn, st_primary, st_danger, st_focus;
 
-static lv_obj_t *scr_home, *scr_users, *scr_name, *scr_workouts, *scr_adapt, *scr_preview, *scr_settings, *scr_wifi, *scr_ride,
+static lv_obj_t *scr_home, *scr_users, *scr_name, *scr_workouts, *scr_adapt, *scr_preview, *scr_settings, *scr_gears, *scr_wifi, *scr_ride,
     *scr_summary;
 
 static lv_obj_t *home_user, *home_clock, *home_date, *home_dev[4], *home_dot[4], *home_wifi, *home_warn, *home_test;
@@ -103,6 +103,7 @@ static struct {
     bool hold_avg;
 } s_adapt;
 static lv_obj_t *set_title, *set_ftp, *set_erg, *set_weight, *set_hr, *set_info;
+static lv_obj_t *gr_real_cap, *gr_front, *gr_rear, *gr_n, *gr_low, *gr_high, *gr_note;
 static lv_obj_t *wifi_status, *wifi_btn, *wifi_btn_label, *wifi_ota_btn, *wifi_ota_label, *wifi_tz, *wifi_time;
 static lv_obj_t *r_profile;
 static lv_obj_t *r_time, *r_info, *r_power_card, *r_power_cap, *r_power, *r_target, *r_cad, *r_hr, *r_hr_cap, *r_speed,
@@ -1801,18 +1802,102 @@ static void on_step(lv_event_t *e)
     update_settings();
 }
 
-// Card: caption + value on the left, - and + on the right
-static void stepper(lv_obj_t *parent, lv_obj_t **value, const char *name, lv_event_cb_t cb, int field, int step)
+// Card: caption + value on the left, - and + on the right. Returns the caption.
+static lv_obj_t *stepper(lv_obj_t *parent, lv_obj_t **value, const char *name, lv_event_cb_t cb, int field, int step)
 {
     lv_obj_t *c = card(parent, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(c, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_ver(c, 6, 0);
     lv_obj_t *col = grow(box(c, LV_FLEX_FLOW_COLUMN));
     lv_obj_set_style_pad_row(col, 0, 0);
-    caption(col, name, C_MUTED);
+    lv_obj_t *cap = caption(col, name, C_MUTED);
     *value = label(col, &lv_font_montserrat_28, "");
     button(c, LV_SYMBOL_MINUS, 76, 52, cb, STEP(field, -step));
     button(c, LV_SYMBOL_PLUS, 76, 52, cb, STEP(field, step));
+    return cap;
+}
+
+// ---- Gears: the chain's real gear and the virtual gears (routes, free segments) ----
+
+enum { G_FRONT, G_REAR, G_N, G_LOW, G_HIGH };
+
+static void gear_value(lv_obj_t *l, uint16_t ratio100)
+{
+    unsigned kmh = (ratio100 * 90u * 2105u * 6 + 5000000) / 10000000;  // 90 rpm, 2.105 m wheel
+    lv_label_set_text_fmt(l, "%u.%02u   %u km/h", ratio100 / 100, ratio100 % 100, kmh);
+}
+
+static void update_gears(bool saved)
+{
+    settings_t s;
+    app_get_settings(&s);
+    const gear_table_t *g = &s.gears;
+    int front, rear;
+    vshift_teeth(g, &front, &rear);
+    lv_label_set_text_fmt(gr_real_cap, "REAL CHAINRING  -  RATIO %u.%02u", g->real_ratio100 / 100, g->real_ratio100 % 100);
+    lv_label_set_text_fmt(gr_front, "%d teeth", front);
+    lv_label_set_text_fmt(gr_rear, "%d teeth", rear);
+    lv_label_set_text_fmt(gr_n, "%u", g->n);
+    gear_value(gr_low, g->ratio100[0]);
+    gear_value(gr_high, g->ratio100[g->n - 1]);
+    if (saved) {
+        // From the middle of the table, where a hand-made one is usually even
+        unsigned a = g->ratio100[g->n / 2 - 1], b = g->ratio100[g->n / 2];
+        lv_label_set_text_fmt(gr_note, "Each gear is about %u %% higher. For routes and free segments.",
+                              ((b - a) * 100 + a / 2) / a);
+    } else {
+        lv_label_set_text(gr_note, LV_SYMBOL_WARNING " Not saved to the SD card");
+    }
+}
+
+static void on_gear_step(lv_event_t *e)
+{
+    int v = (int)(intptr_t)lv_event_get_user_data(e);
+    int field = v / 1000, step = v % 1000 - 500;
+    settings_t s;
+    app_get_settings(&s);
+    gear_table_t *g = &s.gears;
+    if (field == G_FRONT || field == G_REAR) {
+        int front, rear;
+        vshift_teeth(g, &front, &rear);
+        if (!vshift_set_real(g, front + (field == G_FRONT ? step : 0), rear + (field == G_REAR ? step : 0))) {
+            return;  // out of range
+        }
+    } else {
+        vshift_set_range(g, g->n + (field == G_N ? step : 0), g->ratio100[0] + (field == G_LOW ? step : 0),
+                         g->ratio100[g->n - 1] + (field == G_HIGH ? step : 0));
+    }
+    update_gears(app_set_gears(g));
+}
+
+static void on_gears_reset(lv_event_t *e)
+{
+    gear_table_t g;
+    vshift_default(&g);
+    update_gears(app_set_gears(&g));
+}
+
+static void open_gears(lv_event_t *e)
+{
+    update_gears(true);
+    go(scr_gears);
+}
+
+static void open_settings(lv_event_t *e);
+
+static void build_gears(void)
+{
+    scr_gears = screen(NULL, false);
+    lv_obj_t *top = row(scr_gears);
+    lv_obj_set_user_data(scr_gears, button(top, LV_SYMBOL_LEFT, 56, 44, open_settings, NULL));
+    grow(label(top, &lv_font_montserrat_28, "Gears"));
+    button(top, "Reset", 100, 44, on_gears_reset, NULL);
+    gr_real_cap = stepper(scr_gears, &gr_front, "", on_gear_step, G_FRONT, 1);
+    stepper(scr_gears, &gr_rear, "REAL COG", on_gear_step, G_REAR, 1);
+    stepper(scr_gears, &gr_n, "VIRTUAL GEARS", on_gear_step, G_N, 1);
+    stepper(scr_gears, &gr_low, "LIGHTEST  -  AT 90 RPM", on_gear_step, G_LOW, 5);
+    stepper(scr_gears, &gr_high, "HEAVIEST  -  AT 90 RPM", on_gear_step, G_HIGH, 25);
+    gr_note = muted(scr_gears, &lv_font_montserrat_14, "");
 }
 
 static void on_forget(lv_event_t *e)
@@ -1836,7 +1921,8 @@ static void build_settings(void)
     stepper(scr_settings, &set_weight, "WEIGHT", on_step, F_WEIGHT, 1);
     stepper(scr_settings, &set_hr, "MAX HEART RATE", on_step, F_HR, 1);
     lv_obj_t *r = row(scr_settings);
-    grow(button(r, "Forget paired devices", 0, 52, on_forget, NULL));
+    button(r, "Gears", 100, 52, open_gears, NULL);
+    grow(button(r, "Forget devices", 0, 52, on_forget, NULL));
     set_info = muted(r, &lv_font_montserrat_14, "");
     lv_obj_set_style_text_align(set_info, LV_TEXT_ALIGN_RIGHT, 0);
 }
@@ -2720,6 +2806,7 @@ static void build_all(lv_display_t *disp)
     build_workouts();
     build_preview();
     build_settings();
+    build_gears();
     build_adapt();
     build_wifi();
     build_ride();

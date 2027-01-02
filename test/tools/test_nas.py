@@ -225,18 +225,79 @@ class NasTest(unittest.TestCase):
             self.assertIn('IncompleteRead', str(e.exception))
             srv.close()
 
-    def test_two_failures_in_a_row_end_the_round(self):
-        orig = self.sync.dev.request
+    def lossy(self, lost, info_dies=False):
+        """The device loses the requests lost(path) picks; info_dies: then /api/info too. Returns the lost paths."""
+        orig, gone = self.sync.dev.request, []
+
+        def request(method, path, *a, **kw):
+            if lost(path) or (info_dies and gone and path == '/api/info'):
+                gone.append(path)
+                raise nas.DeviceError('timed out')
+            return orig(method, path, *a, **kw)
+        self.sync.dev.request = request
+        self.addCleanup(setattr, self.sync.dev, 'request', orig)
+        return gone
+
+    def forget_rides(self):
         shutil.rmtree(os.path.join(self.tmp, 'data', 'mirror', 'rides'))
         self.sync.store.state['meta'].clear()
 
-        def gone(method, path, *a, **kw):
-            if path.startswith('/rides/'):
-                raise nas.DeviceError('timed out')
-            return orig(method, path, *a, **kw)
-        self.sync.dev.request = gone
+    def test_lost_files_are_not_off(self):
+        """Weak Wi-Fi: files fail, but /api/info answers. Still on; the round ends after ROUND_FAILS."""
+        self.forget_rides()
+        before = self.info()['last_sync']
+        gone = self.lossy(lambda p: p.startswith('/rides/'))
+        self.sync.store.state['last_sync'] = before - 1
+        self.sync.run_once()
+        n = self.info()
+        self.assertEqual((n['online'], n['last_error'], n['last_sync']), (True, None, before - 1))
+        self.assertLessEqual(len(gone), nas.ROUND_FAILS)
+        # It stays like that: now it's worth telling, with the file
+        self.sync.store.state['last_sync'] = 1
+        self.sync.started = 0
+        self.sync.run_once()
+        n = self.info()
+        self.assertTrue(n['online'])
+        self.assertIn('/rides/', n['last_error'])
+
+    def test_two_bad_files_dont_block_the_rest(self):
+        self.forget_rides()
+        bad = [f'rides/u1/{f}' for f in sorted(os.listdir(self.dev.path('rides', 'u1'))) if f[0] == '2' and f.endswith('.csv')][:2]
+        self.lossy(lambda p: p[1:] in bad)
+        self.sync.run_once()
+        have = set(self.sync.store.files('rides'))
+        want = {f'rides/u1/{f}' for f in os.listdir(self.dev.path('rides', 'u1'))}
+        self.assertEqual(want - have, set(bad))
+
+    def test_switched_off_during_a_round(self):
+        self.forget_rides()
+        gone = self.lossy(lambda p: p.startswith('/rides/'), info_dies=True)
         self.sync.run_once()
         self.assertFalse(self.info()['online'])
+        self.assertEqual(len([p for p in gone if p.startswith('/rides/')]), 1)  # no waiting for file after file
+
+    def test_lost_listing_is_asked_again(self):
+        seen = []
+        self.lossy(lambda p: p == '/api/rides' and not seen and not seen.append(p))
+        self.sync.store.state['last_sync'] = 1
+        self.sync.run_once()
+        self.assertGreater(self.info()['last_sync'], 1)
+
+    def test_lost_write_is_queued_not_off(self):
+        self.lossy(lambda p: p == '/plans/u1.json')
+        self.assertEqual(self.req('POST', '/plans/u1.json', PLAN)[0], 200)
+        n = self.info()
+        self.assertEqual((n['online'], n['pending']), (True, 1))
+
+    def test_back_after_off_clears_the_reason(self):
+        self.dev.off()
+        self.sync.run_once()
+        self.assertIsNotNone(self.info()['last_error'])
+        self.dev.on()
+        self.lossy(lambda p: p == '/api/rides')
+        self.sync.run_once()
+        n = self.info()
+        self.assertEqual((n['online'], n['last_error']), (True, None))
 
     def test_one_lost_answer_is_not_off(self):
         """A head unit busy with BLE can lose one /api/info answer: that's not "off"."""
@@ -385,7 +446,7 @@ class NasTest(unittest.TestCase):
         self.assertEqual(self.req('POST', '/api/users', b'{"action":"select","id":"u9"}')[0], 400)
         st, body, _ = self.req('POST', '/api/users', b'{"action":"add","name":"Kim"}')
         self.assertEqual(st, 503)
-        self.assertIn(b'head unit is off', body)
+        self.assertIn(b"isn't answering", body)
         self.assertEqual(self.info()['pending'], 5)
         st, body, _ = self.req('POST', '/ota', b'x' * 10)
         self.assertEqual(st, 503)  # an update needs the head unit (and someone at it)

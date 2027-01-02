@@ -41,6 +41,10 @@ void settings_load(settings_t *s);
 // its riders and Wi-Fi settings must not be replaced by defaults.
 bool settings_save(const settings_t *s);
 
+// gears.json from s->gears. False if not saved, also when settings_load() couldn't read an
+// existing file (SD error). One that wasn't valid is kept as gears-old.json.
+bool settings_save_gears(const settings_t *s);
+
 // Only the riders from settings.json (for the web server; no defaults, never writes).
 // s->n_users is 0 if the file is missing or invalid.
 void settings_read_users(settings_t *s);

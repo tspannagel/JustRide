@@ -18,6 +18,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "input_map.h"
+#include "radio.h"
 #include "recorder.h"
 #include "tz.h"
 #include "ui.h"
@@ -59,8 +60,9 @@ static settings_t s_web_cfg;             // copy for web_start(), task only
 static bool s_undated;                   // the last ride started before the clock was set
 static int64_t s_unset_off;              // time() - uptime while the clock is not set
 
-#define SCAN_BURST_MS 20000  // Bluetooth scan while Wi-Fi is on: 20 s ...
-#define SCAN_CYCLE_MS 80000  // ... of every 80 s
+static bool s_web_boot;                  // app_web_start_boot() was called
+static radio_t s_radio;                  // control task only
+
 static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static uint32_t utc_now(void) { return (uint32_t)time(NULL); }
 
@@ -139,6 +141,9 @@ static void handle(const evt_t *e)
         ride_on_metrics(&s_ride, &e->metrics, e->metrics.t_ms);  // when it arrived, not when it's handled
         break;
     case EVT_DEVICE:
+        if (e->device.role != SRC_RECEIVER && (e->device.kind == DEV_CONNECTED || e->device.kind == DEV_LOST)) {
+            radio_on_sensor(&s_radio, e->device.kind == DEV_CONNECTED, now_ms());
+        }
         if (e->device.role == SRC_TRAINER) {
             s_status.trainer = e->device.kind == DEV_CONNECTED;
         } else if (e->device.role == SRC_HR) {
@@ -181,6 +186,13 @@ static void task(void *arg)
         // Wi-Fi back on once a ride is saved (the summary may stay up for hours: the NAS and the
         // web app must reach the device meanwhile), or when asked; never while a ride is about to start
         bool off_bike = s_ride.state == RIDE_IDLE || (s_ride.state == RIDE_DONE && !s_status.saving);
+        if (s_web_boot) {  // power-on: sensors first, then Wi-Fi
+            s_web_boot = false;
+            radio_first_begin(&s_radio, now_ms());
+        }
+        if (radio_first_done(&s_radio, s_status.trainer && s_status.hr && s_status.controller, now_ms()) && !s_web_off) {
+            s_web_request = true;  // dropped below if a ride is starting: Wi-Fi comes on after it
+        }
         bool web_on = off_bike && !s_start_pending && (s_last_state != s_ride.state || s_web_request);
         bool web_off = s_web_off;
         s_web_request = s_web_off = false;
@@ -238,14 +250,13 @@ static void task(void *arg)
             web_start(&s_web_cfg);
         }
         web_poll();
-        // No Bluetooth scanning while Wi-Fi looks for the home network (shared radio; at
-        // -75 dBm the join kept failing with "no AP found"). Bounded: the access point
-        // starts after 15 s, a ride stops Wi-Fi. Connected devices are not affected.
-        // While Wi-Fi is on, missing sensors are looked for in bursts (SCAN_BURST_MS of every
-        // SCAN_CYCLE_MS): at -78 dBm the continuous scan cost Wi-Fi 55 % packet loss and 8 s
-        // round trips (22 %, 3 s held; 2026-12-16). Riding, Wi-Fi is off: scanning never stops.
-        bool scan_pause = web_running() && now % SCAN_CYCLE_MS >= SCAN_BURST_MS;
-        ble_mgr_scan_hold(web_joining() || scan_pause || diag_scan_held());
+        // Wi-Fi and the search for missing sensors share the radio: see radio.h. Joining at
+        // -75 dBm kept failing ("no AP found") with the search on, and at -78 dBm a search
+        // without pauses cost Wi-Fi 55 % packet loss and 8 s round trips (22 %, 3 s held;
+        // 2026-12-16). Riding, Wi-Fi is off: the search never stops.
+        radio_wifi_t wifi = !web_running() ? RADIO_WIFI_OFF : web_joining() ? RADIO_WIFI_JOINING : RADIO_WIFI_ON;
+        bool hold = radio_hold(&s_radio, wifi, now);
+        ble_mgr_scan_hold(hold || diag_scan_held());
         // A transfer running (NAS sync, web app, upload): let it finish, its progress on the
         // screen, no new requests meanwhile; the control loop keeps running
         uint32_t xdone = 0, xtotal = 0;
@@ -372,6 +383,13 @@ void app_web_start(void)
 {
     lock();
     s_web_request = true;  // the control task starts it if no ride is running or starting
+    unlock();
+}
+
+void app_web_start_boot(void)
+{
+    lock();
+    s_web_boot = true;
     unlock();
 }
 
@@ -576,6 +594,20 @@ void app_keep_old_ftp(void)
         apply_settings();
     }
     unlock();
+}
+
+bool app_set_gears(const gear_table_t *g)
+{
+    lock();
+    bool ok = s_ride.state == RIDE_IDLE;
+    if (ok) {
+        s_settings.gears = *g;
+        ride_config_t cfg = ride_cfg();
+        ride_init(&s_ride, &cfg);
+        ok = settings_save_gears(&s_settings);
+    }
+    unlock();
+    return ok;
 }
 
 bool app_set_tz(const char *posix)

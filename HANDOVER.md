@@ -9,6 +9,10 @@ Planning was done in a Claude chat on 26 Oct 2026. Firmware for M0–M3b and M6 
 - Firmware: everything is written, including Zwift Ride support (unverified button table) and multiple riders (2026-10-27). **The firmware compiles and links with ESP-IDF 5.3.2 in CI and on the user's Mac** (`.github/workflows/ci.yml`; 1.6 MB image, 73 % of the app partition free). Display, touch, SD, the Zwift Ride and the KICKR connection run on the user's V4 board (see Hardware); ride behaviour on the trainer is still to be checked. `dependencies.lock` is committed (pins component versions).
 - Verified off-device: pure components (proto_ftms incl. the control-point state machine, workout/zwo, metrics, vshift, ride, recorder CSV/FIT) pass host tests under ASan/UBSan; FIT output decodes with fitdecode; the statistics app runs in headless Chrome against CSVs from the real recorder code.
 - MCP server (2026-10-31): `tools/mcp_server.py` lets Claude read stats and add workouts over the device's web API (manual 7.9). Tested against `web_dev.py` samples (mcp 1.30 and 2.3, stdio); not yet tried against the real head unit or in Claude Desktop.
+- Virtual gears (2027-01-02), **not yet tried on the bike**: the user felt no difference on a route, and gear 1 seemed the heaviest. Both were real: air drag wasn't scaled (flat road: under 1 % grade across 24 gears) and negative grades were multiplied (reversed downhill). Now the full road force at the gear's speed, and speed/distance follow the gear. Distances and times of route rides before this aren't comparable (race your best). To check: feel per shift on the flat, climb, descent; resistance steady in high gears (the grade follows the speed, 2 writes/s).
+- Gear settings (2027-01-02): Settings → Gears on the device (real chainring/cog, number, lightest, heaviest). Not in the web app.
+- Slow connecting (2027-01-02), **not yet tried on the device**: the sensor search was held while Wi-Fi joined (≤ 15 s) and then ran only 20 s of every 80 s, so a sensor missed at power-on waited a minute. Now `components/radio`: sensors first at power-on, then Wi-Fi; 3 s of every 12 s afterwards (same share of the radio); at once after a loss. Wi-Fi: last IP requested again, access point 15 s later if only DHCP is missing. `ble_mgr` (scan and connect parameters, back-off) is unchanged. To check: time from power-on to all three sensors and to the IP (console log), web app speed with a sensor missing. Needs the Mac's old `sdkconfig` deleted (new default).
+- NAS said "Head unit off" / "sync failing" while the device was on Wi-Fi (2027-01-02, **not yet confirmed on the NAS**): one timed-out request or two slow files marked it off. Now only `/api/info` decides; the bar shows the address tried and the reason. Needs a new NAS image.
 - Reliability/performance review (2026-12-23), **not yet tried on the device**: SD read errors no longer delete or empty anything (recovery, listings, settings, plan sync, NAS mirror), refused trainer commands are retried, a hung control task means lowest resistance, a sensor that failed to set up is found again without a restart (the scan restarts when its 60 s pause ends; scan timing and connection parameters unchanged), fewer redraws. To check on the bike: all three sensors + watch connect, "Forget paired devices", switching riders with a strap, a full ride, `diag mem` (free internal RAM, dropped events).
 - User manual: `docs/manual.html` with screenshots rendered from `main/ui.c` by `tools/ui_shots/shots.sh` (device screens) and of the stats app with generated sample rides.
 
@@ -31,7 +35,7 @@ Planning was done in a Claude chat on 26 Oct 2026. Firmware for M0–M3b and M6 
 | Controllers | All Zwift controllers: Ride, Click v2 (plain ZAP), Play, Click v1 (encrypted ZAP); Sterzo and BLE HID later |
 | Navigation | Touch + Zwift controllers; no hardware buttons |
 | Workouts | `.zwo` files on microSD, ERG with FTP scaling |
-| Virtual shifting | Strategy A (SIM grade scaling) first, strategy B (physics → ERG) later |
+| Virtual shifting | SIM grade from the road force in the virtual gear (2027-01-02, replaces plain grade scaling); ERG (strategy B) only if that doesn't feel right |
 | Recording | FIT + per-second CSV + summary/bests CSV, all local |
 | Web app | Served by the device from SD (no internet): statistics, workout builder + generator, training plans; DuckDB-WASM only for the SQL console |
 | Wi-Fi | On at start-up and after each ride (files, stats, OTA); off while riding |
@@ -57,7 +61,6 @@ Planning was done in a Claude chat on 26 Oct 2026. Firmware for M0–M3b and M6 
 - Zwift Ride: connects (service 0xFC82, MTU exchange first), handshake ok, button table fixed from a capture (2026-10-29). Still to try: shifting and long presses during a ride, whether a keep-alive is needed on long rides.
 - KICKR Core: connects over FTMS (0x2AD2/0x2AD9 etc. found, MTU 75). Data and ERG/SIM response not checked yet.
 - One frame buffer + partial rendering stays stable with Wi-Fi on (RGB drift?).
-- Trainer/Ride reconnect after power-on is up to ~15 s later while Wi-Fi joins (BLE discovery held): check it doesn't bother the user.
 - FTMS Target Resistance (0x04) accepted by the KICKR Core; otherwise the flat-SIM fallback kicks in (log says "rejected").
 - Re-broadcast (`ble_srv`): Apple Watch (watchOS 10+) finds "JustRide" under Health devices, pairs without bonding, and shows power + cadence in Indoor Cycle; scanning for sensors keeps working while advertising. Delete the Mac's old `sdkconfig` first (peripheral role was off).
 
@@ -91,7 +94,7 @@ Added the same day, host-tested but not built in this session (no ESP-IDF/LVGL i
 - Routes: web app GPX -> `/workouts/<name>.route` (10 m, smoothed); device `route` component; SIM grade by distance; profile on preview + ride screen; `tools/workouts/Sample climb.route` (made up).
 - To verify: `idf.py build`, `tools/ui_shots/shots.sh` (new shots: ride-interval-done, ride-auto-paused, route-preview, ride-route), auto-pause thresholds on the KICKR (does its cadence drop to 0 fast enough? does the flywheel speed fall below 5 km/h?), route distance vs. KICKR speed in SIM with virtual gears.
 - Race your best (routes only: in ERG the power is set, so a race would compare intensity): `recorder_find_ghost()` picks rides with the route's name that covered it, measures the 3 fastest by average speed from their CSVs (outside the app lock, at start), `ride_set_ghost`; gap = seconds the best ride needed for the same distance minus ours, frozen at the end.
-- Virtual shifting v2 waits until v1 has been tried on the bike; intervals.icu/Strava upload skipped for now (user).
+- Intervals.icu/Strava upload skipped for now (user).
 
 ## Tours: start and destination on a map, ridden in stages (built 2026-12-30, not yet ridden)
 

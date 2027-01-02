@@ -60,6 +60,9 @@ const workout_t *app_workout(void);
 // Ask for Wi-Fi on. The control task turns it on unless a ride is running or starting
 // (only that task switches Wi-Fi on, so a ride never starts with it on).
 void app_web_start(void);
+// At power-on, once Bluetooth runs: Wi-Fi on after the sensors had their turn (6..15 s,
+// sooner when all are linked; radio.h). app_web_start() doesn't wait.
+void app_web_start_boot(void);
 // Wi-Fi off, also by the control task: stopping waits for running web requests.
 void app_web_stop(void);
 
@@ -79,3 +82,6 @@ bool app_add_user(const char *name);   // also selects it
 bool app_delete_user(const char *id);  // never the last
 // Time zone for ride names and FIT local time (a POSIX TZ rule, see tz.h)
 bool app_set_tz(const char *posix);
+// The gear table and the chain's real gear. False: not idle (nothing changed) or not saved
+// (used until the next restart).
+bool app_set_gears(const gear_table_t *g);

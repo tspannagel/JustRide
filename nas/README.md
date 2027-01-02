@@ -52,6 +52,18 @@ With Podman instead of Docker, build with `podman build --format docker -t justr
 (otherwise the health check in the Dockerfile is dropped) and run it with the same port and
 volumes as in `compose.yaml`.
 
+## "The NAS can't reach the head unit"
+The bar shows the address the NAS tried and why it failed.
+- **The address differs from the one on the head unit's Wi-Fi screen:** the router gave it another one.
+  Correct `JR_DEVICE`, run `docker compose up -d` and set the DHCP reservation (step 1).
+- **`trainer.local` and "Name ..."/"Try again":** Docker's default network can't look up that name. Use the IP address.
+- **The address is right, `timed out`:** open `http://<that address>/stats/` in a browser. If that works, send
+  the output of `docker logs justride`.
+- During a ride the head unit's Wi-Fi is off; that is normal.
+
+"Head unit is on, but copying its data fails" appears only after 5 minutes without a complete sync;
+it names the file or request.
+
 ## Updating
 
 - Rebuild the image for the new release (`nas_build_image.sh`, then `docker compose pull &&

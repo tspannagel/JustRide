@@ -56,6 +56,9 @@ LIVE_S = 5  # /api/info asked live (the upload window, the version after a resta
 FRESH_S = 15  # a read starts a sync when the last try is older than this
 TRASH_DAYS = 30  # files gone from the device are kept this long
 PROBE_S = 10  # /api/info timeout per try
+PROBE_TRIES = 3
+ROUND_FAILS = 6  # files that fail in one round before it ends
+GRACE_S = 300  # the head unit answers but rounds fail (weak Wi-Fi): reported after this long without a full one
 ERRORS_KEPT = 10
 
 
@@ -91,7 +94,7 @@ def rider_action(body):
     if not isinstance(a, dict):
         raise ValueError('bad request')
     if a.get('action') not in ('select', 'edit'):
-        raise ValueError('The head unit is off: adding or deleting a rider needs it. Try again when it is on.')
+        raise ValueError("The head unit isn't answering: adding or deleting a rider needs it. Try again when it is on.")
     if not isinstance(a.get('id'), str):
         raise ValueError('bad request')
     out = {'action': a['action'], 'id': a['id']}
@@ -357,6 +360,7 @@ class Sync:
         st.setdefault('online', False)
         st.setdefault('last_sync', 0)
         st['last_try'] = 0
+        self.started = time.time()
 
     @property
     def online(self):
@@ -377,11 +381,34 @@ class Sync:
 
     def probe(self):
         """/api/info: is the head unit there? Its Wi-Fi shares the radio with BLE, and with sensors
-        connected an answer can take several seconds or get lost: allow 10 s, ask twice."""
+        connected an answer can take several seconds or get lost: allow 10 s, ask three times.
+        DeviceError: no. This alone decides 'off', never another request that failed."""
+        status, body = self._get('/api/info', PROBE_TRIES, PROBE_S)
+        if status != 200:  # 503: a ride is starting, Wi-Fi goes off
+            raise DeviceError(f'/api/info: {status}')
+        return body
+
+    def _get(self, path, tries=2, timeout=None):
+        for left in range(tries - 1, -1, -1):
+            try:
+                return self.dev.request('GET', path, timeout=timeout)
+            except DeviceError as e:
+                if not left:
+                    raise DeviceError(f'{path}: {e}') from e
+
+    def _round_failed(self, e):
+        """A request failed in the middle of a round: off, or only a bad connection?"""
         try:
-            return self.dev.request('GET', '/api/info', timeout=PROBE_S)
-        except DeviceError:
-            return self.dev.request('GET', '/api/info', timeout=PROBE_S)
+            self.probe()
+        except DeviceError as gone:
+            with self.lock:
+                self.offline(str(gone))
+            return
+        print(f'sync not finished, trying again: {e}', flush=True)
+        st = self.store.state
+        if time.time() - max(st['last_sync'], self.started) > GRACE_S:
+            with self.lock:
+                st['last_error'] = str(e)
 
     def run_once(self, wait=True):
         """One round. wait=False: skip it if a sync is already running (reads use the mirror)."""
@@ -393,11 +420,16 @@ class Sync:
             with self.lock:
                 self.touched.clear()
             try:
-                status, body = self.probe()
-                if status != 200:
-                    raise DeviceError(f'/api/info: {status}')
+                try:
+                    body = self.probe()
+                except DeviceError as e:
+                    with self.lock:
+                        self.offline(str(e))
+                    return
                 with self.lock:
                     self.store.write('info.json', body)
+                    if not st['online']:
+                        st.pop('last_error', None)  # why it was away
                     st['online'] = True
                 self._push()
                 self._pull()
@@ -405,8 +437,7 @@ class Sync:
                     st['last_sync'] = int(time.time())
                     st.pop('last_error', None)
             except DeviceError as e:
-                with self.lock:
-                    self.offline(str(e))
+                self._round_failed(e)
             except Exception as e:  # a bug or a full/read-only /data: keep the loop alive, retry next round
                 traceback.print_exc()
                 with self.lock:
@@ -498,7 +529,7 @@ class Sync:
 
     def _pull(self):
         s = self.store
-        status, body = self.dev.request('GET', '/api/users')
+        status, body = self._get('/api/users')
         if status != 200:
             raise DeviceError(f'/api/users: {status}')
         users = json.loads(body)
@@ -510,7 +541,7 @@ class Sync:
             s.empty_trash()
 
         # Workouts and plans first: small, and what the builder and the plan need; rides can take a while
-        status, body = self.dev.request('GET', '/api/workouts')
+        status, body = self._get('/api/workouts')
         if status != 200:
             raise DeviceError(f'/api/workouts: {status}')
         listed = {'workouts/' + f['name']: [f['size'], f.get('mtime', 0)] for f in json.loads(body)
@@ -522,7 +553,7 @@ class Sync:
             rel = f"plans/{u['id']}.json"
             if rel in s.outbox or not plan_name_ok(rel[6:]):
                 continue
-            status, body = self.dev.request('GET', '/' + rel)
+            status, body = self._get('/' + rel)
             with self.lock:
                 if rel in s.outbox or rel in self.touched:
                     continue  # written meanwhile
@@ -535,7 +566,7 @@ class Sync:
                     s.state['base'].pop(rel, None)
 
         # Rides: the device's listing is the truth (a re-dated ride changes its file names)
-        status, body = self.dev.request('GET', '/api/rides')
+        status, body = self._get('/api/rides')
         if status != 200:
             raise DeviceError(f'/api/rides: {status}')
         listed = {}
@@ -546,7 +577,7 @@ class Sync:
 
     def _mirror_listing(self, sub, listed, track_base=False):
         s = self.store
-        failed = 0
+        failed, last = 0, None
         # The device serves one request at a time: what the web app reads first (summary, bests,
         # ride CSVs), FIT files (downloads only) last, so a fresh ride doesn't hold up the page
         for rel in sorted(listed, key=pull_order):
@@ -556,13 +587,13 @@ class Sync:
                     continue
             try:
                 status, body = self.dev.request('GET', '/' + rel)
-                failed = 0
-            except DeviceError:
-                # One slow file (weak Wi-Fi next to Bluetooth) mustn't stop the files after it;
-                # two in a row: the device is gone, end the round
-                failed += 1
-                if failed >= 2:
-                    raise
+            except DeviceError as e:
+                # A slow or unreadable file mustn't stop the files after it, in this round or any
+                # other; the device being gone ends the round
+                failed, last = failed + 1, DeviceError(f'/{rel}: {e}')
+                if failed >= ROUND_FAILS:
+                    raise last from e
+                self.probe()
                 continue
             with self.lock:
                 if status == 200 and len(body) != meta[0]:
@@ -579,6 +610,8 @@ class Sync:
                     s.trash(rel)
                     s.state['meta'].pop(rel, None)
                     s.state['base'].pop(rel, None)
+        if last:
+            raise last  # not a full round: the files that failed are tried again in the next one
 
 
 # ---- HTTP ------------------------------------------------------------------------------------
@@ -643,9 +676,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         """Straight to the device (online only); False if it can't be reached."""
         try:
             status, out = self.sync.dev.request(self.command, path, body)
-        except DeviceError as e:
-            with self.sync.lock:
-                self.sync.offline(str(e))
+        except DeviceError:
+            self.sync.wake.set()  # a round finds out whether it's off; one lost answer doesn't say so
             return False
         self.send(status, out, 'application/json' if out[:1] in (b'[', b'{') else 'text/plain')
         return True
@@ -657,7 +689,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if not 0 < self.unread <= UPLOAD_MAX:
             return self.send(400 if not self.unread else 413, b'empty or too large')
         if not s.online:
-            return self.send(503, b'The head unit is off. Switch it on, tap Allow firmware update on it and try again.')
+            return self.send(503, b'The NAS can\'t reach the head unit. Switch it on, tap Allow firmware update on it and try again.')
         # No sync round meanwhile: the device serves one request at a time, and a round's
         # requests would time out behind a firmware upload
         if not s.sync_lock.acquire(timeout=30):
@@ -696,9 +728,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if direct:
             try:
                 status, out = s.dev.request('POST', '/api/users', body)
-            except DeviceError as e:
-                with s.lock:
-                    s.offline(str(e))
+            except DeviceError:
+                pass  # queued below; the round that sends it finds out whether the device is off
             else:
                 with s.lock:
                     s.touched.add('users.json')  # again: a round may have begun meanwhile
@@ -715,7 +746,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
                 action = rider_action(body)
                 users = apply_rider_action(users, action)
             except ValueError as e:
-                return 503 if 'head unit is off' in str(e) else 400, str(e).encode()
+                return 503 if "isn't answering" in str(e) else 400, str(e).encode()
             s.store.queue_rider(action)
             s.store.save()
         s.wake.set()
@@ -729,9 +760,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if direct:
             try:
                 status, msg = s.dev.request(self.command, '/' + rel, body, timeout=10)
-            except DeviceError as e:
-                with s.lock:
-                    s.offline(str(e))
+            except DeviceError:
+                pass  # queued below; the round that sends it finds out whether the device is off
             else:
                 with s.lock:
                     s.touched.add(rel)  # again: a round may have begun meanwhile

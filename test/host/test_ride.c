@@ -5,6 +5,10 @@
 static ride_t r;
 static ride_config_t cfg = {.ftp_w = 200, .max_erg_w = 400, .crr = 40, .cw = 51};
 
+// One gear equal to the real one: road speed = trainer speed
+static ride_config_t cfg_1to1 = {.ftp_w = 200, .max_erg_w = 400, .crr = 40, .cw = 51,
+                                 .gears = {.n = 1, .ratio100 = {200}, .real_ratio100 = 200}};
+
 static metrics_evt_t trainer(int power, int cad10)
 {
     return (metrics_evt_t){.power_w = (int16_t)power, .cadence_rpm10 = (int16_t)cad10, .speed_kmh100 = 3000,
@@ -366,7 +370,7 @@ static void steep_route(void)
 static void test_route_ride(void)
 {
     steep_route();
-    ride_init(&r, &cfg);
+    ride_init(&r, &cfg_1to1);
     uint32_t now = 1000;
     ride_start_route(&r, &route, 0, now, 0);
     ride_view_t v;
@@ -397,12 +401,41 @@ static void test_route_ride(void)
     CHECK(beeps >= 3);
 }
 
+// Shifting up on a route: more resistance, and a faster road
+static void test_route_gears(void)
+{
+    steep_route();
+    ride_init(&r, &cfg);
+    uint32_t now = 1000;
+    ride_start_route(&r, &route, 0, now, 0);
+    ride_for(&now, 5, 200, NULL);
+    ride_view_t lo, hi;
+    ride_view(&r, &lo);
+    for (int i = 0; i < 5; i++) {
+        ride_action(&r, ACT_PLUS);
+    }
+    ride_view(&r, &hi);
+    CHECK_EQ(hi.base_grade, 0);
+    CHECK(hi.grade > lo.grade + 200);  // over 2 % on a flat road at 30 km/h trainer speed
+    CHECK(hi.speed_kmh100 > lo.speed_kmh100 * 14 / 10);
+    ride_for(&now, 10, 200, NULL);
+    ride_view_t v;
+    ride_view(&r, &v);
+    CHECK(v.route_dist_m > 150);  // trainer speed alone: 125 m
+    // ERG ignores gears: the trainer's own speed
+    ride_init(&r, &cfg);
+    ride_start(&r, NULL, now, 0);
+    ride_for(&now, 2, 200, NULL);
+    ride_view(&r, &v);
+    CHECK_EQ(v.speed_kmh100, 3000);
+}
+
 // A tour goes on where the last ride ended; the ride's own distance starts at 0
 static void test_tour_ride(void)
 {
     steep_route();
     strcpy(route.tour, "2026-12-30T10:00:00Z");
-    ride_init(&r, &cfg);
+    ride_init(&r, &cfg_1to1);
     uint32_t now = 1000;
     ride_start_route(&r, &route, 700, now, 0);
     ride_view_t v;
@@ -429,7 +462,7 @@ static void test_tour_ride(void)
     CHECK_EQ(v.base_grade, 0);
 
     // Started at or past the end: flat from the first second
-    ride_init(&r, &cfg);
+    ride_init(&r, &cfg_1to1);
     ride_start_route(&r, &route, 5000000, now, 0);
     ride_view(&r, &v);
     CHECK(v.route_done);
@@ -447,7 +480,7 @@ static void test_race_ghost(void)
         ghost_add(&g, &s);
     }
     steep_route();
-    ride_init(&r, &cfg);
+    ride_init(&r, &cfg_1to1);
     uint32_t now = 1000;
     ride_start_route(&r, &route, 0, now, 0);
     ride_set_ghost(&r, &g);
@@ -795,6 +828,7 @@ int main(void)
     test_no_auto_pause_in_ramp();
     test_lap_and_interval_feedback();
     test_route_ride();
+    test_route_gears();
     test_tour_ride();
     test_race_ghost();
     test_adaptive_hr();

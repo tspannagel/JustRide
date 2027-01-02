@@ -39,6 +39,9 @@ static const char *TAG = "web";
 #define AP_SSID "JustRide"
 #define AP_IP "192.168.4.1"  // ESP-IDF default for the access point
 #define STA_TIMEOUT_US (15 * 1000000)
+// Joined, only the IP is missing (DHCP takes 5-25 s at a weak signal): wait once more before the
+// access point starts, which would slow down the link that is about to work
+#define DHCP_EXTRA_US (15 * 1000000)
 #define STA_RETRY_US (30 * 1000000)  // home Wi-Fi retries while our own access point runs
 #define LOCK_BUSY_US (200 * 1000)     // a timer that found the lock taken tries again this much later
 #define HTTP_RETRY_US (10 * 1000000)
@@ -57,6 +60,8 @@ static esp_netif_t *s_sta, *s_ap;
 static httpd_handle_t s_http;
 static esp_timer_handle_t s_fallback, s_retry;
 static bool s_running, s_is_ap, s_got_ip, s_sntp, s_ntp_synced;
+static volatile bool s_assoc;  // joined the home Wi-Fi, with or without an IP yet
+static bool s_dhcp_waited;     // DHCP_EXTRA_US was used (fallback_cb, web_start)
 static bool s_has_sta;  // a home Wi-Fi is configured (else the access point is all there is)
 static const web_users_t *s_users;
 static char s_ip[16];
@@ -1056,7 +1061,10 @@ static void fallback_cb(void *arg)
         esp_timer_start_once(s_fallback, LOCK_BUSY_US);
         return;
     }
-    if (s_running && !s_got_ip && !s_is_ap) {
+    if (s_running && !s_got_ip && !s_is_ap && s_assoc && !s_dhcp_waited) {
+        s_dhcp_waited = true;
+        esp_timer_start_once(s_fallback, DHCP_EXTRA_US);
+    } else if (s_running && !s_got_ip && !s_is_ap) {
         ESP_LOGW(TAG, "home Wi-Fi not reachable, starting own access point");
         start_ap(true);
     } else if (s_running && s_got_ip && s_is_ap && s_has_sta) {
@@ -1087,6 +1095,9 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && (id == WIFI_EVENT_STA_CONNECTED || id == WIFI_EVENT_AP_START)) {
+        if (id == WIFI_EVENT_STA_CONNECTED) {
+            s_assoc = true;
+        }
         // An IPv6 link-local address, so mDNS answers the AAAA query for trainer.local too.
         // Without one the query goes unanswered and every lookup on a Mac (browser, curl)
         // waits 5 s for it. The HTTP server listens on IPv6 as well; the Host check is the same.
@@ -1095,7 +1106,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
         // 201 no AP found (wrong name, 5 GHz only), 15/204/210 wrong password
         wifi_event_sta_disconnected_t *e = data;
         ESP_LOGW(TAG, "home Wi-Fi: disconnected, reason %d", e->reason);
-        s_got_ip = false;
+        s_got_ip = s_assoc = false;
         if (s_is_ap) {
             esp_timer_stop(s_retry);
             esp_timer_start_once(s_retry, STA_RETRY_US);
@@ -1104,6 +1115,7 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
             // Lost after it was joined (router restart, channel change): own access point
             // if it isn't back in time, as at start-up, so the device stays reachable
             if (!esp_timer_is_active(s_fallback)) {
+                s_dhcp_waited = false;
                 esp_timer_start_once(s_fallback, STA_TIMEOUT_US);
             }
         }
@@ -1165,7 +1177,7 @@ void web_start(const settings_t *s)
     }
     s_running = true;
     s_closing = s_abort = s_xfer = false;
-    s_is_ap = s_got_ip = false;
+    s_is_ap = s_got_ip = s_assoc = s_dhcp_waited = false;
     s_has_sta = s->wifi_ssid[0] != 0;
     s_ip[0] = 0;
     snprintf(s_ap_pass, sizeof(s_ap_pass), "%s", s->ap_pass);

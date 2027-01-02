@@ -51,6 +51,8 @@ include_directories(${C}/proto_cps/include)
 jr_test(cps ${C}/proto_cps/proto_cps.c)
 jr_test(route ${C}/route/route.c)
 jr_test(ghost ${C}/route/ghost.c)
+include_directories(${C}/radio/include)
+jr_test(radio ${C}/radio/radio.c)
 include_directories(${C}/wwwpack/include)
 jr_test(wwwpack ${C}/wwwpack/wwwpack.c)
 

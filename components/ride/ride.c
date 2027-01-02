@@ -303,6 +303,16 @@ static bool gear_mode(const ride_t *r)
 // Free ride from the home screen: ERG at the rider's own target (routes and workouts keep gears)
 static bool free_erg(const ride_t *r) { return !r->wo && !r->route; }
 
+// Speed on the road: with virtual gears (routes, free segments) the virtual gear's
+static int32_t road_speed(const ride_t *r)
+{
+    if (!trainer_fresh(r)) {
+        return -1;
+    }
+    return gear_mode(r) && !free_erg(r) ? vshift_speed(&r->cfg.gears, r->gear, r->trainer.speed_kmh100)
+                                        : r->trainer.speed_kmh100;
+}
+
 static void free_step(ride_t *r, int d)
 {
     int hi = r->cfg.max_erg_w < RIDE_ERG_CAP_W ? r->cfg.max_erg_w : RIDE_ERG_CAP_W;
@@ -467,7 +477,8 @@ void ride_command(const ride_t *r, control_cmd_t *cmd)
         return;
     }
     cmd->kind = CMD_SIM;
-    cmd->grade = vshift_grade(&r->cfg.gears, r->gear, road_grade(r), r->cfg.crr);
+    cmd->grade = vshift_grade(&r->cfg.gears, r->gear, road_grade(r), r->cfg.crr, r->cfg.cw,
+                              trainer_fresh(r) ? r->trainer.speed_kmh100 : -1);
     cmd->crr = r->cfg.crr;
     cmd->cw = r->cfg.cw;
 }
@@ -486,7 +497,7 @@ static void fill_sample(const ride_t *r, ride_sample_t *s, uint32_t utc)
     s->ts_utc = utc;
     s->power_w = fresh ? r->trainer.power_w : -1;
     s->cadence_rpm10 = fresh ? r->trainer.cadence_rpm10 : -1;
-    s->speed_kmh100 = fresh ? r->trainer.speed_kmh100 : -1;
+    s->speed_kmh100 = road_speed(r);
     s->hr_bpm = current_hr(r);
     s->mode = cmd.kind == CMD_ERG ? MODE_ERG : MODE_FREE;
     s->target_w = cmd.kind == CMD_ERG ? cmd.target_w : 0;
@@ -579,7 +590,7 @@ void ride_view(const ride_t *r, ride_view_t *v)
     v->mode = cmd.kind == CMD_ERG ? MODE_ERG : MODE_FREE;
     v->timer_s = r->timer_ms / 1000;
     v->cadence_rpm10 = fresh ? r->trainer.cadence_rpm10 : -1;
-    v->speed_kmh100 = fresh ? r->trainer.speed_kmh100 : -1;
+    v->speed_kmh100 = road_speed(r);
     v->hr_bpm = current_hr(r);
     v->target_w = cmd.kind == CMD_ERG ? cmd.target_w : 0;
     v->grade = cmd.kind == CMD_SIM ? cmd.grade : 0;
