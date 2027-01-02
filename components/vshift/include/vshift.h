@@ -1,10 +1,11 @@
-// Virtual shifting, strategy A: scale the SIM grade by virtual/real gear ratio.
-// Small-angle model, ignores aero; tune by feel. Pure C.
+// Virtual shifting in SIM mode: the rider feels the road at the virtual gear's speed (slope,
+// rolling resistance and air drag), sent to the trainer as a grade. Pure C.
 #pragma once
 
 #include <stdint.h>
 
 #define VSHIFT_MAX_GEARS 30
+#define VSHIFT_MASS_KG 89         // rider + bike, turns drag into a grade (SIM has no mass field)
 #define VSHIFT_GRADE_MIN (-1000)  // -10.00 %
 #define VSHIFT_GRADE_MAX 2000     // +20.00 %
 
@@ -20,6 +21,11 @@ void vshift_default(gear_table_t *g);
 // Index of the gear closest to the real ratio (feels like no virtual shifting).
 int vshift_neutral_gear(const gear_table_t *g);
 
-// grade_cmd = (grade + Crr) * k - Crr, k = virtual / real, clamped -10..+20 %.
-// grade in 0.01 %, crr in 0.0001. Returns the SIM grade in 0.01 %.
-int16_t vshift_grade(const gear_table_t *g, int gear, int16_t grade, uint8_t crr);
+// The SIM grade (0.01 %, clamped -10..+20 %) for a road grade in this gear. k = virtual / real
+// ratio; the virtual road is ridden at k times the trainer's speed. At the same trainer speed a
+// higher gear is never easier, also downhill. grade in 0.01 %, crr in 0.0001, cw in 0.01 kg/m
+// (as sent to the trainer), speed_kmh100 from the trainer (<= 0: no drag).
+int16_t vshift_grade(const gear_table_t *g, int gear, int16_t grade, uint8_t crr, uint8_t cw, int32_t speed_kmh100);
+
+// Road speed in this gear from the trainer's (unknown, < 0, stays unknown).
+int32_t vshift_speed(const gear_table_t *g, int gear, int32_t speed_kmh100);

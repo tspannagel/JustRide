@@ -76,7 +76,7 @@ components/
   proto_zap/              pure codec: RideOn handshake, 0x23 keypad protobuf, button table (verified on the Ride)
   input_map/              pure: input events -> ride actions by ride state (long press for stop/skip/start)
   workout/                pure: .zwo parser + workout timeline, adaptive goals (goal_t)
-  vshift/                 pure: gear table, strategy-A grade scaling
+  vshift/                 pure: gear table, road force in the virtual gear -> SIM grade, virtual speed
   metrics/                pure: NP, IF, TSS, kJ, distance, best efforts
   radio/                  pure: who gets the radio, sensor search or Wi-Fi (turns, sensors first at power-on)
   ride/                   pure: ride state machine, trainer command, safety limits, auto-pause, lap/interval feedback
@@ -96,7 +96,7 @@ tools/                    sample .zwo files, pack_www.py (web app into the firmw
 docs/                     plan.html (planning), manual.html (user manual: setup + operation), img/ (screenshots)
 ```
 
-Not built yet: encrypted ZAP (Play, Click v1; the user owns a Zwift Ride only), cycling-power fallback, intervals.icu upload (skipped for now, user 2026-10-30), virtual shifting v2 (after the user has tried v1 on the bike).
+Not built yet: encrypted ZAP (Play, Click v1; the user owns a Zwift Ride only), cycling-power fallback, intervals.icu upload (skipped for now, user 2026-10-30), virtual shifting as ERG (strategy B, only if the SIM version doesn't feel right).
 
 ## Architecture rules
 
@@ -157,9 +157,9 @@ Heart rate 0x180D/0x2A37, external power 0x1818/0x2A63, cadence 0x1816/0x2A5B, B
 
 ## Virtual shifting
 
-Rider leaves the real chain in one gear (default 34×17, ratio 2.0). 24-gear virtual table, ratio 0.75–5.5 (`/config/gears.json`). Gears apply to routes and a workout's free segments only. **Free ride (no workout, no route) is ERG** at the rider's own target (user's decision, 2026-11-25: on the flat, strategy A moves the grade only −0.25…+0.7 % across all gears): starts at 55 % FTP, shift ±10 W, Up/Down ±50 W, ≥ 50 W and ≤ Max ERG (`RIDE_FREE_*` in `ride.h`).
-- v1, strategy A: SIM mode, `grade_cmd ≈ (grade + Crr) × k − Crr` with `k = virt_ratio / real_ratio`; small-angle, ignores aero, tune by feel; clamp −10…+20 %, max 2 writes/s.
-- v2, strategy B: virtual speed from cadence × ratio × 2.105 m, road power `P = v·m·g·(sinθ + Crr·cosθ) + ½ρ·CdA·v³`, sent as ERG target at 2–4 Hz.
+Rider leaves the real chain in one gear (default 34×17, ratio 2.0). 24-gear virtual table, ratio 0.75–5.5 (`/config/gears.json`). Gears apply to routes and a workout's free segments only. **Free ride (no workout, no route) is ERG** at the rider's own target (user's decision, 2026-11-25: with the first gear formula the grade moved only −0.25…+0.7 % across all gears on the flat): starts at 55 % FTP, shift ±10 W, Up/Down ±50 W, ≥ 50 W and ≤ Max ERG (`RIDE_FREE_*` in `ride.h`).
+- SIM mode (`vshift.c`, 2027-01-02): the road is ridden at `k` × the trainer's speed (`k = virt_ratio / real_ratio`). Road force incl. air drag at that speed, times `k`, minus what the trainer simulates itself, sent as a grade: `grade_cmd = (grade + Crr + drag·k²) × k − drag − Crr`. A road that pushes (negative sum) is not multiplied, so a higher gear is never easier, also downhill (host-tested). Clamp −10…+20 %, max 2 writes/s. Speed, distance and route position use the virtual speed (`road_speed()` in ride.c); auto-pause uses the trainer's. The first version left out drag (no effect on the flat) and multiplied negative grades (gears reversed downhill; found by the user).
+- Alternative, strategy B (not built): virtual speed from cadence × ratio × 2.105 m, road power `P = v·m·g·(sinθ + Crr·cosθ) + ½ρ·CdA·v³`, sent as ERG target at 2–4 Hz.
 - Defaults: rider + bike 80 + 9 kg, CdA 0.32, Crr 0.004.
 
 ## Storage (microSD, FAT32)

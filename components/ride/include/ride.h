@@ -17,8 +17,8 @@ typedef enum { RIDE_IDLE, RIDE_RUNNING, RIDE_PAUSED, RIDE_DONE } ride_state_t;
 #define RIDE_FTP_MIN 50
 #define RIDE_FTP_MAX 600
 #define RIDE_ERG_CAP_W 1500       // absolute ERG ceiling
-// Free ride (no workout, no route) is ERG: on a flat road virtual gears only scale rolling
-// resistance (about -0.3 ... +0.7 % across all 24), so shifting sets a power target instead
+// Free ride (no workout, no route) is ERG: shifting sets a power target
+// (user's decision), virtual gears are for routes and a workout's free segments
 #define RIDE_FREE_START_PCT 55    // of FTP, rounded to 5 W
 #define RIDE_FREE_STEP_W 10       // shift up / down
 #define RIDE_FREE_BIG_STEP_W 50   // Up / Down buttons
