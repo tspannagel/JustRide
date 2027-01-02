@@ -82,3 +82,6 @@ bool app_add_user(const char *name);   // also selects it
 bool app_delete_user(const char *id);  // never the last
 // Time zone for ride names and FIT local time (a POSIX TZ rule, see tz.h)
 bool app_set_tz(const char *posix);
+// The gear table and the chain's real gear. False: not idle (nothing changed) or not saved
+// (used until the next restart).
+bool app_set_gears(const gear_table_t *g);

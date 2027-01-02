@@ -76,6 +76,11 @@ bool app_select_user(const char *id) { return true; }
 bool app_add_user(const char *name) { return true; }
 bool app_delete_user(const char *id) { return true; }
 bool app_set_tz(const char *posix) { return true; }
+bool app_set_gears(const gear_table_t *g)
+{
+    g_settings.gears = *g;
+    return true;
+}
 bool settings_valid_name(const char *name) { return true; }
 
 void app_web_stop(void) {}
@@ -201,6 +206,7 @@ int main(int argc, char **argv)
     lv_display_set_flush_cb(disp, flush);
     build_all(disp);  // same theme and screens as ui_start()
 
+    vshift_default(&g_settings.gears);
     add_user("u1", "Sam", 250, 75, 185);
     add_user("u3", "Anna", 190, 62, 178);
     snprintf(g_settings.tz, sizeof(g_settings.tz), "%s", "CET-1CEST,M3.5.0,M10.5.0/3");
@@ -286,6 +292,9 @@ int main(int argc, char **argv)
 
     open_settings(NULL);
     save("settings");
+
+    open_gears(NULL);
+    save("gears");
 
     g_web_on = true;
     open_wifi(NULL);

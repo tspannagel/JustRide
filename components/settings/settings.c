@@ -18,10 +18,11 @@ static const char *TAG = "settings";
 #define SETTINGS_PATH DIR "/settings.json"
 #define GEARS_PATH DIR "/gears.json"
 #define OLD_PATH DIR "/settings-old.json"
+#define GEARS_OLD_PATH DIR "/gears-old.json"
 #define MAX_JSON 4096
 
-// How settings_load() found the file: decides what settings_save() may replace
-static enum { FILE_OK, FILE_UNREADABLE, FILE_INVALID } s_file;
+// How settings_load() found the files: decides what saving may replace
+static enum { FILE_OK, FILE_UNREADABLE, FILE_INVALID } s_file, s_gears_file;
 
 static char *read_text(const char *path)
 {
@@ -100,13 +101,20 @@ static void random_pass(char *out, size_t len)
 static void load_gears(gear_table_t *g)
 {
     vshift_default(g);
-    char *text = read_text(GEARS_PATH);
-    cJSON *root = text ? cJSON_Parse(text) : NULL;
-    free(text);
-    if (!root) {
+    if (bsp_sd_mounted()) {
+        sdfile_restore(GEARS_PATH);
+    }
+    bool missing;
+    char *text = read_checked(GEARS_PATH, &missing);
+    if (!text) {
+        s_gears_file = missing ? FILE_OK : FILE_UNREADABLE;
         return;
     }
+    cJSON *root = cJSON_Parse(text);
+    free(text);
+    // The real gear: its teeth ("front", "rear") or, in a file made by hand, only the ratio
     gear_table_t t = {.real_ratio100 = (uint16_t)(get_num(root, "real_ratio", 2.0, 0.5, 6.0) * 100 + 0.5)};
+    vshift_set_real(&t, get_int(root, "front", 0, 0, 255), get_int(root, "rear", 0, 0, 255));
     const cJSON *arr = cJSON_GetObjectItem(root, "ratios");
     bool ok = cJSON_IsArray(arr) && cJSON_GetArraySize(arr) >= 2 && cJSON_GetArraySize(arr) <= VSHIFT_MAX_GEARS;
     const cJSON *it;
@@ -120,9 +128,10 @@ static void load_gears(gear_table_t *g)
         t.ratio100[t.n++] = r100;
     }
     cJSON_Delete(root);
+    s_gears_file = ok ? FILE_OK : FILE_INVALID;
     if (ok) {
         *g = t;
-        ESP_LOGI(TAG, "%u gears from gears.json", t.n);
+        ESP_LOGI(TAG, "%u gears from gears.json, real ratio %u.%02u", t.n, t.real_ratio100 / 100, t.real_ratio100 % 100);
     } else {
         ESP_LOGW(TAG, "gears.json invalid, using defaults");
     }
@@ -313,6 +322,29 @@ void settings_load(settings_t *s)
     }
 }
 
+// Write a temp file, then replace, so a power cut never leaves half a file.
+// keep: the file there now isn't valid (e.g. a typo), the user's text goes to this path.
+static bool write_json(const char *path, const char *text, const char *keep)
+{
+    char tmp[48];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    bool ok = false;
+    FILE *f = fopen(tmp, "wb");
+    if (f) {
+        ok = fputs(text, f) >= 0;
+        ok = fclose(f) == 0 && ok;
+    }
+    if (ok && keep) {
+        remove(keep);
+        rename(path, keep);
+    }
+    ok = ok && sdfile_replace(tmp, path);
+    if (!ok) {
+        ESP_LOGW(TAG, "saving %s failed", path);
+    }
+    return ok;
+}
+
 bool settings_save(const settings_t *s)
 {
     if (s_file == FILE_UNREADABLE) {
@@ -349,24 +381,42 @@ bool settings_save(const settings_t *s)
         return false;
     }
 
-    // Write a temp file, then replace, so a power cut never leaves half a file
-    bool ok = false;
-    FILE *f = fopen(SETTINGS_PATH ".tmp", "wb");
-    if (f) {
-        ok = fputs(text, f) >= 0;
-        ok = fclose(f) == 0 && ok;
-    }
+    bool ok = write_json(SETTINGS_PATH, text, s_file == FILE_INVALID ? OLD_PATH : NULL);
     free(text);
     if (ok) {
-        if (s_file == FILE_INVALID) {  // e.g. a typo: keep the user's file next to the new one
-            remove(OLD_PATH);
-            rename(SETTINGS_PATH, OLD_PATH);
-            s_file = FILE_OK;
-        }
-        ok = sdfile_replace(SETTINGS_PATH ".tmp", SETTINGS_PATH);
+        s_file = FILE_OK;
     }
-    if (!ok) {
-        ESP_LOGW(TAG, "saving settings failed");
+    return ok;
+}
+
+bool settings_save_gears(const settings_t *s)
+{
+    if (s_gears_file == FILE_UNREADABLE) {
+        ESP_LOGE(TAG, "not saved: gears.json couldn't be read at start-up. Restart the device");
+        return false;
+    }
+    const gear_table_t *g = &s->gears;
+    mkdir(DIR, 0775);
+    cJSON *root = cJSON_CreateObject();
+    if (g->front) {
+        cJSON_AddNumberToObject(root, "front", g->front);
+        cJSON_AddNumberToObject(root, "rear", g->rear);
+    } else {
+        cJSON_AddNumberToObject(root, "real_ratio", g->real_ratio100 / 100.0);
+    }
+    cJSON *arr = cJSON_AddArrayToObject(root, "ratios");
+    for (int i = 0; i < g->n; i++) {
+        cJSON_AddItemToArray(arr, cJSON_CreateNumber(g->ratio100[i] / 100.0));
+    }
+    char *text = cJSON_PrintUnformatted(root);
+    cJSON_Delete(root);
+    if (!text) {
+        return false;
+    }
+    bool ok = write_json(GEARS_PATH, text, s_gears_file == FILE_INVALID ? GEARS_OLD_PATH : NULL);
+    free(text);
+    if (ok) {
+        s_gears_file = FILE_OK;
     }
     return ok;
 }

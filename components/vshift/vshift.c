@@ -3,18 +3,45 @@
 #include <math.h>
 #include <stdlib.h>
 
-#define DEFAULT_GEARS 24
-#define DEFAULT_LOW 0.75
-#define DEFAULT_HIGH 5.5
+static int clampi(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+void vshift_set_range(gear_table_t *g, int n, int low100, int high100)
+{
+    n = clampi(n, VSHIFT_GEARS_MIN, VSHIFT_MAX_GEARS);
+    double low = clampi(low100, VSHIFT_LOW_MIN, VSHIFT_LOW_MAX);
+    double high = clampi(high100, VSHIFT_HIGH_MIN, VSHIFT_HIGH_MAX);
+    double step = pow(high / low, 1.0 / (n - 1));
+    g->n = (uint8_t)n;
+    for (int i = 0; i < n; i++) {
+        g->ratio100[i] = (uint16_t)lround(low * pow(step, i));
+    }
+}
+
+bool vshift_set_real(gear_table_t *g, int front, int rear)
+{
+    if (front < VSHIFT_FRONT_MIN || front > VSHIFT_FRONT_MAX || rear < VSHIFT_REAR_MIN || rear > VSHIFT_REAR_MAX) {
+        return false;
+    }
+    long ratio100 = lround(100.0 * front / rear);
+    if (ratio100 < VSHIFT_REAL_MIN || ratio100 > VSHIFT_REAL_MAX) {
+        return false;
+    }
+    g->real_ratio100 = (uint16_t)ratio100;
+    g->front = (uint8_t)front;
+    g->rear = (uint8_t)rear;
+    return true;
+}
+
+void vshift_teeth(const gear_table_t *g, int *front, int *rear)
+{
+    *front = g->front ? g->front : 34;
+    *rear = g->front ? g->rear : clampi((int)lround(3400.0 / g->real_ratio100), VSHIFT_REAR_MIN, VSHIFT_REAR_MAX);
+}
 
 void vshift_default(gear_table_t *g)
 {
-    g->n = DEFAULT_GEARS;
-    g->real_ratio100 = 200;
-    double step = pow(DEFAULT_HIGH / DEFAULT_LOW, 1.0 / (DEFAULT_GEARS - 1));
-    for (int i = 0; i < DEFAULT_GEARS; i++) {
-        g->ratio100[i] = (uint16_t)lround(DEFAULT_LOW * pow(step, i) * 100);
-    }
+    vshift_set_range(g, 24, 75, 550);
+    vshift_set_real(g, 34, 17);
 }
 
 int vshift_neutral_gear(const gear_table_t *g)

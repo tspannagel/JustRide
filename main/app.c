@@ -596,6 +596,20 @@ void app_keep_old_ftp(void)
     unlock();
 }
 
+bool app_set_gears(const gear_table_t *g)
+{
+    lock();
+    bool ok = s_ride.state == RIDE_IDLE;
+    if (ok) {
+        s_settings.gears = *g;
+        ride_config_t cfg = ride_cfg();
+        ride_init(&s_ride, &cfg);
+        ok = settings_save_gears(&s_settings);
+    }
+    unlock();
+    return ok;
+}
+
 bool app_set_tz(const char *posix)
 {
     lock();

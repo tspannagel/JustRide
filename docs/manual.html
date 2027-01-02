@@ -218,7 +218,7 @@ tools/sd_deploy.sh /Volumes/JUSTRIDE      <span class="c"># copies the web app a
 </ol>
 <p>The device remembers the first trainer and Zwift controller it finds and from then on connects only to those. The <b>heart-rate strap is remembered per rider</b>: when you switch riders, the device disconnects the previous strap and looks for the new rider's. A rider without a strap gets the first one it finds, so have only your own strap on when pairing it.</p>
 <p>While Wi-Fi is on (not riding), the device looks for missing devices for 3 seconds of every 12, so Bluetooth leaves Wi-Fi enough radio time. During a ride it looks all the time. After power-on, sensors connect first and Wi-Fi starts 6 to 15 seconds later (sooner once trainer, strap and controller are all connected), so <b>wake the trainer, strap and controller before you plug the head unit in</b>.</p>
-<p>To pair different devices: <span class="btn">Settings → Forget paired devices</span>. This forgets the trainer, the controller and the <i>active</i> rider's strap; other riders keep theirs.</p>
+<p>To pair different devices: <span class="btn">Settings → Forget devices</span>. This forgets the trainer, the controller and the <i>active</i> rider's strap; other riders keep theirs.</p>
 
 <h3 id="clock">3.8 Set the clock</h3>
 <p>Ride files are named after the start time. The board's clock forgets the time when it's switched off, so the device sets it after every start: with your home network configured (see <a href="#wifi">Wi-Fi</a>) it asks your router for the time (most home routers answer, e.g. a FRITZ!Box, also when the device is blocked from the internet), otherwise pool.ntp.org. If the home network isn't there within 15 s, the device opens its own access point and keeps looking for the home network every 30 s; once it's joined, the access point goes off again. Opening the web app also sets the clock, from your computer's or phone's clock. Until then the home screen shows <i>Clock not set: waiting for Wi-Fi</i>. Rides still record; a ride started before the clock was set gets its real date and name once the clock is set, as long as the device stays on and you don't start another ride first.</p>
@@ -237,7 +237,7 @@ tools/sd_deploy.sh /Volumes/JUSTRIDE      <span class="c"># copies the web app a
 <div class="shots">
   <figure class="device"><img src="img/riders.png" alt="Riders screen: list with Sam (selected) and Anna, buttons Add, Rename, Hold to delete"><figcaption>Riders: tap a name to switch.</figcaption></figure>
   <figure class="device"><img src="img/rider-name.png" alt="On-screen keyboard to enter a rider name"><figcaption>Adding or renaming a rider.</figcaption></figure>
-  <figure class="device"><img src="img/settings.png" alt="Settings for Sam: cards for FTP, Max ERG, Weight and Max heart rate with minus and plus buttons; Forget paired devices, firmware version and free space on the SD card"><figcaption>Settings always belong to the active rider. Bottom right: firmware version and free space on the SD card.</figcaption></figure>
+  <figure class="device"><img src="img/settings.png" alt="Settings for Sam: cards for FTP, Max ERG, Weight and Max heart rate with minus and plus buttons; Gears, Forget devices, firmware version and free space on the SD card"><figcaption>Settings always belong to the active rider. Bottom right: firmware version and free space on the SD card.</figcaption></figure>
 </div>
 
 <h3>Switch, add, rename, delete</h3>
@@ -287,7 +287,16 @@ tools/sd_deploy.sh /Volumes/JUSTRIDE      <span class="c"># copies the web app a
 </div>
 <p>Tap <span class="btn">Free ride</span>. The trainer holds a <b>power target</b> (ERG), whatever your cadence or gear: it starts at 55 % of your FTP, and <span class="btn">−</span> / <span class="btn">+</span> (or the Zwift Ride's shift buttons) change it by 10 W, the D-pad up / down by 50 W. It never goes above your Max ERG. The power number turns green while you're on target.</p>
 <p>The large number is your power (3-second average). Below it: cadence, heart rate and speed, then distance, average power, NP, energy and lap.</p>
-<p><b>Virtual gears</b> are for routes and a workout's free segments, where the trainer simulates a road. Leave the bike's real chain in one gear, by default <b>34 × 17</b> (front × rear); virtual gears make the trainer harder or easier as if you shifted. If your real gear is different, set <code>real_ratio</code> in <code>gears.json</code> (see <a href="#settings">Settings reference</a>). Gear 1 is the lightest, 24 the heaviest. Each gear has its road speed: at 85 rpm gear 12 is about 21 km/h (70 W on the flat), gear 16 about 30 km/h (170 W), gear 18 about 35 km/h (270 W). Shift up and you feel the slope, the tyres and the wind of the higher speed, and you get along the route faster. On a descent low gears spin freely; shift up to push.</p>
+<p><b>Virtual gears</b> are for routes and a workout's free segments, where the trainer simulates a road. Leave the bike's real chain in one gear, by default <b>34 × 17</b> (front × rear); virtual gears make the trainer harder or easier as if you shifted. If your chain is in another gear, set it under <span class="btn">Settings → Gears</span>, or every virtual gear feels too light or too heavy. Gear 1 is the lightest, 24 the heaviest. Each gear has its road speed: at 85 rpm gear 12 is about 21 km/h (70 W on the flat), gear 16 about 30 km/h (170 W), gear 18 about 35 km/h (270 W). Shift up and you feel the slope, the tyres and the wind of the higher speed, and you get along the route faster. On a descent low gears spin freely; shift up to push.</p>
+<div class="shots">
+  <figure class="device"><img src="img/gears.png" alt="Gears screen: real chainring 34 teeth, real cog 17 teeth, 24 virtual gears, lightest 0.75, heaviest 5.50, each with minus and plus"><figcaption>Settings → Gears.</figcaption></figure>
+</div>
+<ul>
+  <li><b>Real chainring / cog:</b> count the teeth of the gear your chain is on (20–60 and 9–52).</li>
+  <li><b>Virtual gears:</b> 6–30. Fewer gears make each shift a bigger step; the line at the bottom shows how big.</li>
+  <li><b>Lightest / heaviest:</b> the ends of the range, with the road speed at 90 rpm. The gears in between are spread evenly.</li>
+  <li><span class="btn">Reset</span> goes back to 24 gears and 34 × 17. Gears are shared by all riders and can't be changed during a ride.</li>
+</ul>
 
 <h3>Ride screen controls</h3>
 <div class="shots">
@@ -594,7 +603,7 @@ claude mcp add justride -- uv run ~/JustRide/tools/mcp_server.py --device 192.16
 
 <!-- ------------------------------------------------------------------ -->
 <h2 id="updates">8. Updates</h2>
-<p>New versions are published as releases on GitHub: <a href="https://github.com/tspannagel/JustRide/releases">github.com/tspannagel/JustRide/releases</a>. The device shows its firmware version at the bottom of <span class="btn">Settings</span>, next to <span class="btn">Forget paired devices</span>; the web app shows the firmware and web app versions on the <span class="btn">Device</span> page. Version numbers follow <a href="https://semver.org">SemVer</a> (<code>1.2.0</code>); a version with a dash, like <code>1.3.0-alpha.1</code> or <code>1.3.0-rc.1</code>, is a <b>pre-release</b> for testing and is marked as such on GitHub. The web app doesn't check for new versions yet: look at the releases page.</p>
+<p>New versions are published as releases on GitHub: <a href="https://github.com/tspannagel/JustRide/releases">github.com/tspannagel/JustRide/releases</a>. The device shows its firmware version at the bottom of <span class="btn">Settings</span>, next to <span class="btn">Forget devices</span>; the web app shows the firmware and web app versions on the <span class="btn">Device</span> page. Version numbers follow <a href="https://semver.org">SemVer</a> (<code>1.2.0</code>); a version with a dash, like <code>1.3.0-alpha.1</code> or <code>1.3.0-rc.1</code>, is a <b>pre-release</b> for testing and is marked as such on GitHub. The web app doesn't check for new versions yet: look at the releases page.</p>
 <p>Each release has these files (the names carry the version):</p>
 <table>
   <tr><th>File</th><th>For</th></tr>
@@ -674,9 +683,9 @@ esptool.py --chip esp32s3 -p /dev/cu.usbmodem* write_flash 0x0 justride-1.2.0-fu
 <p>A <code>settings.json</code> from before riders existed (with <code>ftp_w</code> and <code>max_erg_w</code> at the top level) is taken over automatically: those values become the first rider's.</p>
 
 <h3><code>/config/gears.json</code> (optional)</h3>
-<p>Without this file there are 24 virtual gears from ratio 0.75 to 5.5, and the real gear is assumed to be 34 × 17 (ratio 2.0).</p>
-<pre><code>{ "real_ratio": 2.0, "ratios": [0.75, 0.9, 1.05, 1.2, 1.4, 1.6, 1.8, 2.0, 2.25, 2.5, 2.8, 3.1, 3.5, 4.0, 4.6, 5.5] }</code></pre>
-<p><code>real_ratio</code> = front teeth ÷ rear teeth of the gear your chain is actually in. <code>ratios</code>: 2–30 values, ascending. The gear table is shared by all riders.</p>
+<p>Written by <span class="btn">Settings → Gears</span>. Edit it by hand only if you want your own steps, e.g. those of a real cassette. Changing the number of gears or the range on the device replaces them with even steps. Without this file there are 24 virtual gears from ratio 0.75 to 5.5, and the real gear is assumed to be 34 × 17 (ratio 2.0).</p>
+<pre><code>{ "front": 34, "rear": 17, "ratios": [0.75, 0.9, 1.05, 1.2, 1.4, 1.6, 1.8, 2.0, 2.25, 2.5, 2.8, 3.1, 3.5, 4.0, 4.6, 5.5] }</code></pre>
+<p><code>front</code>, <code>rear</code>: teeth of the gear your chain is actually in (or only <code>real_ratio</code> = front ÷ rear). <code>ratios</code>: 2–30 values, ascending. The gear table is shared by all riders.</p>
 
 <!-- ------------------------------------------------------------------ -->
 <h2 id="numbers">10. How the numbers are calculated</h2>
@@ -763,8 +772,8 @@ esptool.py --chip esp32s3 -p /dev/cu.usbmodem* write_flash 0x0 justride-1.2.0-fu
   <tr><td>Colours wrong, image shifted or flickering</td><td>Run <code>pattern 0</code> (should be white, yellow, cyan, green, magenta, red, blue, black from left to right). Send a photo; the display settings in <code>bsp.c</code> need adjusting.</td></tr>
   <tr><td>Touch doesn't react</td><td>Log says <code>GT911 not found</code>? Send the <code>i2c</code> output.</td></tr>
   <tr><td><i>No SD card</i> on the home screen</td><td>Card must be FAT32 (<a href="#sd">3.4</a>), inserted with the board unplugged. Run <code>sd</code>.</td></tr>
-  <tr><td>Trainer stays <i>searching</i></td><td>Close every other app connected to the KICKR, pedal to wake it, then try <span class="btn">Settings → Forget paired devices</span>.</td></tr>
-  <tr><td>Wrong heart-rate strap connects</td><td>Switch to the right rider, take the other strap off (or out of range), then <span class="btn">Settings → Forget paired devices</span>.</td></tr>
+  <tr><td>Trainer stays <i>searching</i></td><td>Close every other app connected to the KICKR, pedal to wake it, then try <span class="btn">Settings → Forget devices</span>.</td></tr>
+  <tr><td>Wrong heart-rate strap connects</td><td>Switch to the right rider, take the other strap off (or out of range), then <span class="btn">Settings → Forget devices</span>.</td></tr>
   <tr><td>Zwift Ride doesn't connect</td><td>Close the Zwift app (on phone, tablet and PC), press a button to wake it, check the log for <code>zap</code>.</td></tr>
   <tr><td>Zwift Ride button does the wrong thing / nothing</td><td>Run <code>zap dump on</code>, press each button once slowly (note the order), and send the log. The button table is then corrected from your recording.</td></tr>
   <tr><td>Apple Watch doesn't find <b>JustRide</b></td><td>Look on the watch under <b>Settings → Bluetooth → Health devices</b>, not on the iPhone (<a href="#watch">Record on an Apple Watch</a>). Keep the watch within a few metres; at most two receivers can be connected, so disconnect a bike computer or second watch first.</td></tr>

@@ -44,6 +44,40 @@ static void test_feel(void)
     }
 }
 
+static void test_config(void)
+{
+    gear_table_t g;
+    int f, r;
+    // Every table the gear screen can make is usable: ascending, ends as asked
+    for (int n = VSHIFT_GEARS_MIN; n <= VSHIFT_MAX_GEARS; n++) {
+        for (int lo = VSHIFT_LOW_MIN; lo <= VSHIFT_LOW_MAX; lo += 5) {
+            for (int hi = VSHIFT_HIGH_MIN; hi <= VSHIFT_HIGH_MAX; hi += 25) {
+                vshift_set_range(&g, n, lo, hi);
+                CHECK(g.n == n && g.ratio100[0] == lo && g.ratio100[n - 1] == hi);
+                for (int i = 1; i < n; i++) {
+                    CHECK(g.ratio100[i] > g.ratio100[i - 1]);
+                }
+            }
+        }
+    }
+    vshift_set_range(&g, 99, 0, 9999);  // clamped
+    CHECK(g.n == VSHIFT_MAX_GEARS && g.ratio100[0] == VSHIFT_LOW_MIN && g.ratio100[g.n - 1] == VSHIFT_HIGH_MAX);
+
+    vshift_default(&g);
+    CHECK(vshift_set_real(&g, 50, 15));
+    CHECK_EQ(g.real_ratio100, 333);
+    CHECK(!vshift_set_real(&g, 60, 9));   // over 6.0
+    CHECK(!vshift_set_real(&g, 0, 0));    // no teeth in gears.json
+    CHECK(!vshift_set_real(&g, 20, 52));  // under 0.5
+    CHECK_EQ(g.real_ratio100, 333);       // unchanged
+    vshift_teeth(&g, &f, &r);
+    CHECK(f == 50 && r == 15);
+    CHECK_EQ(g.n, 24);                    // the table stays
+    gear_table_t ratio_only = {.n = 1, .ratio100 = {200}, .real_ratio100 = 243};
+    vshift_teeth(&ratio_only, &f, &r);
+    CHECK(f == 34 && r == 14);
+}
+
 int main(void)
 {
     gear_table_t g;
@@ -76,5 +110,6 @@ int main(void)
     CHECK_EQ(vshift_grade(&g, 99, 0, 40, 51, 0), vshift_grade(&g, 23, 0, 40, 51, 0));
     CHECK_EQ(vshift_grade(&g, -5, 0, 40, 51, 0), vshift_grade(&g, 0, 0, 40, 51, 0));
     test_feel();
+    test_config();
     return test_summary("vshift");
 }
