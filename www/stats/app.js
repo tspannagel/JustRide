@@ -335,10 +335,11 @@ async function nasStatus() {
   bar.hidden = n.online && !n.pending && !broken;
   bar.className = `nas-bar${n.online && !broken ? '' : ' off'}`;
   bar.innerHTML = broken
-    ? `${icon('alert')}<span><b>NAS sync failing</b> (${esc(n.last_error)}). You see its data from ${esc(when)}.</span>`
+    ? `${icon('alert')}<span><b>Head unit is on, but copying its data fails</b> (${esc(n.last_error)}). The NAS keeps trying. You see its data from ${esc(when)}.${esc(waiting)}</span>`
     : n.online
     ? `${icon('upload')}<span>Sending changes to the head unit…</span>`
-    : `${icon('alert')}<span><b>Head unit off.</b> You see its data from ${esc(when)}. Plans, workouts and rider changes go to it
+    : `${icon('alert')}<span><b>The NAS can't reach the head unit</b> at ${esc(n.device)}${n.last_error ? ` (${esc(n.last_error)})` : ''}.
+       It's off, riding, or its Wi-Fi screen shows another address. You see its data from ${esc(when)}. Plans, workouts and rider changes go to it
        when it's on; adding or deleting a rider needs it.${esc(waiting)}</span>`;
   const last = n.errors?.at(-1);
   if (last && nasErrSeen !== null && last.time > nasErrSeen) toast(`The head unit refused ${last.path}: ${last.message}`, 'bad');
