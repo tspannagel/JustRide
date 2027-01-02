@@ -60,6 +60,9 @@ const workout_t *app_workout(void);
 // Ask for Wi-Fi on. The control task turns it on unless a ride is running or starting
 // (only that task switches Wi-Fi on, so a ride never starts with it on).
 void app_web_start(void);
+// At power-on, once Bluetooth runs: Wi-Fi on after the sensors had their turn (6..15 s,
+// sooner when all are linked; radio.h). app_web_start() doesn't wait.
+void app_web_start_boot(void);
 // Wi-Fi off, also by the control task: stopping waits for running web requests.
 void app_web_stop(void);
 

@@ -7,7 +7,7 @@
 #include "settings.h"
 
 void web_init(void);
-// Join the configured network; falls back to an own access point after 15 s.
+// Join the configured network; falls back to an own access point after 15 s (30 s if only the IP is missing).
 void web_start(const settings_t *s);
 // Switches Wi-Fi off; cuts a running transfer at its next chunk.
 void web_stop(void);
@@ -42,7 +42,7 @@ web_link_t web_link(int *bars);
 // The firmware's web app onto the SD card, on the first start of a new firmware version
 // (blocks ~2 s then; call after the SD card is mounted, before Wi-Fi and Bluetooth start)
 void web_install_app(void);
-// Looking for the home Wi-Fi, before its IP and before the own access point starts (<= 15 s)
+// Looking for the home Wi-Fi, before its IP and before the own access point starts (<= 30 s)
 bool web_joining(void);
 
 // Firmware updates are refused unless someone at the device allowed them

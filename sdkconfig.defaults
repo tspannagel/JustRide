@@ -78,6 +78,10 @@ CONFIG_SPIRAM_ALLOW_BSS_SEG_EXTERNAL_MEMORY=y
 # (memory capacity exceeded) while a watch was linked to the re-broadcast.
 CONFIG_BT_CTRL_BLE_MAX_ACT=10
 
+# DHCP: ask for the last IP again (one round trip) instead of discover + offer + request + ARP
+# check, which took 5-25 s at -75..-80 dBm. NVS is written only when the IP changes.
+CONFIG_LWIP_DHCP_RESTORE_LAST_IP=y
+
 # TCP: 5760 B (4 segments) in flight capped the web app at ~60-110 KB/s next to Bluetooth
 # (throughput = buffer / round trip). lwIP memory is in PSRAM (SPIRAM_TRY_ALLOCATE_WIFI_LWIP).
 CONFIG_LWIP_TCP_SND_BUF_DEFAULT=16384

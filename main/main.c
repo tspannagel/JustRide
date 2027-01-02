@@ -61,7 +61,7 @@ void app_main(void)
     static const web_users_t users = {app_get_settings, app_select_user, app_add_user, app_edit_user, app_delete_user};
     web_set_users(&users);
     ble_mgr_start(s_drivers, sizeof(s_drivers) / sizeof(s_drivers[0]), &ble_srv);
-    app_web_start();  // Wi-Fi is on whenever no ride is running
+    app_web_start_boot();  // Wi-Fi is on whenever no ride is running; sensors connect first
 
     // We got this far: keep this firmware (cancels OTA rollback)
     esp_ota_mark_app_valid_cancel_rollback();
